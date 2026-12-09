@@ -5,10 +5,10 @@
 use crate::alert::{ResolveAction, deadlines, resolve_active, resolve_toast, tick};
 use crate::model::*;
 use crate::state::{TaskHub, ToastState};
-use rune::tok::{self, Theme, radius, type_};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use rune::{
     Align, CloseResponse, Cx, El, Key, KeyEvent, OverlaySpec, SharedWindowSpec, TextStyle, Tx,
-    col, el, row, text,
+    col, row, text,
 };
 
 /// Escape handling for the alert window: swallowed for Blocking/Break,
@@ -52,22 +52,6 @@ pub fn alert_spec() -> SharedWindowSpec<TaskHub> {
         .on_close_request(on_close_request)
 }
 
-fn alert_button<F: Fn(&mut TaskHub) + 'static>(key: &str, label: &str, primary: bool, t: Theme, f: F) -> El {
-    el().key(key.to_string())
-        .role("button")
-        .label(label.to_string())
-        .focusable(true)
-        .px(16.0)
-        .py(7.0)
-        .center()
-        .radius(radius::SM)
-        .fill(if primary { tok::accent(0, true) } else { t.control_track })
-        .hover(t.hover)
-        .on_press(f)
-        .child(text(label.to_string()).font(type_::LABEL)
-            .color(if primary { t.knob } else { t.text }))
-}
-
 fn resolve_f<F: Fn(&mut TaskHub, u64, ResolveAction, i64, time::UtcOffset) -> bool>(
     occ: u64,
     action: ResolveAction,
@@ -78,85 +62,101 @@ fn resolve_f<F: Fn(&mut TaskHub, u64, ResolveAction, i64, time::UtcOffset) -> bo
     }
 }
 
-pub fn alert_view(s: &TaskHub, _cx: &mut Cx<TaskHub>) -> El {
-    let t = tok::theme(true);
+pub fn alert_view(s: &TaskHub, cx: &mut Cx<TaskHub>) -> El {
+    let k = rune_theme_opencode::kit(cx.system_dark());
     let Some(fg) = &s.foreground else {
-        return col().w_full().h_full().fill(t.bg);
+        return col().w_full().h_full().fill(k.c.bg_base);
     };
     match fg.style {
-        AlertStyle::FullscreenBreak { .. } => break_view(fg, t),
-        _ => modal_view(fg, t, fg.style == AlertStyle::ModalClosable),
+        AlertStyle::FullscreenBreak { .. } => break_view(fg, k),
+        _ => modal_view(fg, k, fg.style == AlertStyle::ModalClosable),
     }
 }
 
-fn break_view(fg: &crate::alert::ActiveAlert, t: Theme) -> El {
+fn break_view(fg: &crate::alert::ActiveAlert, k: &Kit) -> El {
     let occ = fg.occ;
     let remaining = fg.break_end.map(|e| (e - now_unix()).max(0)).unwrap_or(0);
     let mut buttons = row().key("break-buttons").gap(8.0).center();
     if fg.actions.contains(&ActionKind::Done) {
-        buttons = buttons.child(alert_button("alert-done", "Done", true, t,
-            resolve_f(occ, ResolveAction::Outcome(Outcome::Done), resolve_active)));
+        buttons = buttons.child(Button::new("Done")
+            .variant(ButtonVariant::Contrast)
+            .control_size(ControlSize::Large)
+            .on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Done), resolve_active))
+            .build(k)
+            .key("alert-done"));
     }
     if fg.actions.contains(&ActionKind::Snooze) {
-        buttons = buttons.child(alert_button("alert-snooze",
-            &format!("Snooze {}m", fg.snooze_mins), false, t,
-            resolve_f(occ, ResolveAction::Snooze, resolve_active)));
+        buttons = buttons.child(Button::new(format!("Snooze {}m", fg.snooze_mins))
+            .on_press(resolve_f(occ, ResolveAction::Snooze, resolve_active))
+            .build(k)
+            .key("alert-snooze"));
     }
     col().w_full().h_full().center().gap(16.0)
-        .fill(rune::Color { r: 0.015, g: 0.015, b: 0.025, a: 1.0 })
-        .child(text(fg.title.clone()).font(type_::TITLE).color(t.text))
+        .fill(k.c.bg_deep)
+        .child(text(fg.title.clone()).font(TextStyle::new(20.0, 600.0)).color(k.c.text_base))
         .child(text(if fg.break_text.is_empty() { "Take a break.".to_string() } else { fg.break_text.clone() })
-            .font(type_::BODY).color(t.text_secondary))
+            .font(k.ty.ui).color(k.c.text_muted))
         .child(text(format!("{remaining}s")).key("break-countdown")
-            .font(TextStyle::new(56.0, 300.0)).color(t.text))
+            .font(TextStyle::new(64.0, 300.0)).color(k.c.text_base))
         .child(buttons)
 }
 
-fn modal_view(fg: &crate::alert::ActiveAlert, t: Theme, closable: bool) -> El {
+fn modal_view(fg: &crate::alert::ActiveAlert, k: &Kit, closable: bool) -> El {
     let occ = fg.occ;
     let mut card = col().key("alert-card").w(420.0).gap(12.0).padding(24.0)
-        .radius(radius::LG)
-        .fill(t.card);
+        .radius(k.radius.xl)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_weak)
+        .shadow(2.0, 12.0, k.c.scrim);
     let mut header = row().w_full().justify_between().center_y()
-        .child(text(fg.title.clone()).font(TextStyle::new(16.0, 600.0)).color(t.text).grow(1.0));
+        .child(text(fg.title.clone()).font(TextStyle::new(16.0, 600.0)).color(k.c.text_base).grow(1.0));
     if closable {
-        header = header.child(text("×").key("alert-close").font(type_::TITLE)
-            .color(t.text_secondary)
-            .on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active)));
+        header = header.child(Button::new("×")
+            .variant(ButtonVariant::Ghost)
+            .on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active))
+            .build(k)
+            .key("alert-close"));
     }
     card = card.child(header);
     if !fg.body.is_empty() {
-        card = card.child(text(fg.body.clone()).font(type_::BODY).color(t.text_secondary));
+        card = card.child(text(fg.body.clone()).font(k.ty.ui).color(k.c.text_muted));
     }
     let mut buttons = row().key("alert-buttons").gap(8.0);
     if fg.actions.contains(&ActionKind::Done) {
-        buttons = buttons.child(alert_button("alert-done", "Done", true, t,
-            resolve_f(occ, ResolveAction::Outcome(Outcome::Done), resolve_active)));
+        buttons = buttons.child(Button::new("Done")
+            .variant(ButtonVariant::Contrast)
+            .control_size(ControlSize::Large)
+            .on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Done), resolve_active))
+            .build(k)
+            .key("alert-done"));
     }
     if fg.actions.contains(&ActionKind::Snooze) {
-        buttons = buttons.child(alert_button("alert-snooze",
-            &format!("Snooze {}m", fg.snooze_mins), false, t,
-            resolve_f(occ, ResolveAction::Snooze, resolve_active)));
+        buttons = buttons.child(Button::new(format!("Snooze {}m", fg.snooze_mins))
+            .on_press(resolve_f(occ, ResolveAction::Snooze, resolve_active))
+            .build(k)
+            .key("alert-snooze"));
     }
     if closable && fg.actions.contains(&ActionKind::Dismiss) {
-        buttons = buttons.child(alert_button("alert-dismiss", "Dismiss", false, t,
-            resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active)));
+        buttons = buttons.child(Button::new("Dismiss")
+            .variant(ButtonVariant::Ghost)
+            .on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active))
+            .build(k)
+            .key("alert-dismiss"));
     }
     card = card.child(buttons);
 
     let backdrop = col().w_full().h_full().center()
-        .fill(rune::Color { r: 0.0, g: 0.0, b: 0.0, a: 0.55 })
+        .fill(k.c.scrim)
         .child(card);
     if closable {
         backdrop.on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active))
     } else {
-        // Blocking: backdrop presses are swallowed (no-op handler).
         backdrop.on_press(|_s: &mut TaskHub| {})
     }
 }
 
-pub fn toast_view(s: &ToastState, _cx: &mut Cx<ToastState>) -> El {
-    let t = tok::theme(true);
+pub fn toast_view(s: &ToastState, cx: &mut Cx<ToastState>) -> El {
+    let k = rune_theme_opencode::kit(cx.system_dark());
     let occ = s.occ;
     let act = |action: ResolveAction| move |st: &mut ToastState| {
         let occ = occ;
@@ -169,27 +169,35 @@ pub fn toast_view(s: &ToastState, _cx: &mut Cx<ToastState>) -> El {
             });
         }
     };
-    let mut card = col().key("toast-card").w_full().gap(6.0).padding(14.0)
-        .radius(radius::LG)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .shadow(8.0, 24.0, t.shadow_soft)
-        .child(text(s.title.clone()).font(type_::BODY).color(t.text));
+    let mut card = col().key("toast-card").w_full().gap(8.0).padding(14.0)
+        .radius(k.radius.lg)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_weak)
+        .shadow(8.0, 24.0, k.c.scrim)
+        .child(text(s.title.clone()).font(k.ty.ui_medium).color(k.c.text_base));
     if !s.body.is_empty() {
-        card = card.child(text(s.body.clone()).font(type_::LABEL).color(t.text_secondary));
+        card = card.child(text(s.body.clone()).font(k.ty.small).color(k.c.text_muted));
     }
-    let mut buttons = row().key("toast-buttons").gap(10.0);
+    let mut buttons = row().key("toast-buttons").gap(8.0);
     if s.actions.contains(&ActionKind::Done) {
-        buttons = buttons.child(text("Done").key("toast-done").font(type_::LABEL)
-            .color(tok::accent(0, true)).on_press(act(ResolveAction::Outcome(Outcome::Done))));
+        buttons = buttons.child(Button::new("Done")
+            .variant(ButtonVariant::Contrast)
+            .on_press(act(ResolveAction::Outcome(Outcome::Done)))
+            .build(k)
+            .key("toast-done"));
     }
     if s.actions.contains(&ActionKind::Snooze) {
-        buttons = buttons.child(text(format!("Snooze {}m", s.snooze_mins)).key("toast-snooze")
-            .font(type_::LABEL).color(t.text_secondary).on_press(act(ResolveAction::Snooze)));
+        buttons = buttons.child(Button::new(format!("Snooze {}m", s.snooze_mins))
+            .on_press(act(ResolveAction::Snooze))
+            .build(k)
+            .key("toast-snooze"));
     }
     if s.actions.contains(&ActionKind::Dismiss) {
-        buttons = buttons.child(text("Dismiss").key("toast-dismiss").font(type_::LABEL)
-            .color(t.text_secondary).on_press(act(ResolveAction::Outcome(Outcome::Dismissed))));
+        buttons = buttons.child(Button::new("Dismiss")
+            .variant(ButtonVariant::Ghost)
+            .on_press(act(ResolveAction::Outcome(Outcome::Dismissed)))
+            .build(k)
+            .key("toast-dismiss"));
     }
     card.child(buttons)
 }

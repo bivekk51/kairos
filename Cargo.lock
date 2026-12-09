@@ -2819,6 +2819,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=6a7cb4fadafb212e16aca94369f8abea8066b036#6a7cb4fadafb212e16aca94369f8abea8066b036"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=6a7cb4fadafb212e16aca94369f8abea8066b036#6a7cb4fadafb212e16aca94369f8abea8066b036"
@@ -2842,6 +2850,19 @@ dependencies = [
 name = "rune-justify"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=6a7cb4fadafb212e16aca94369f8abea8066b036#6a7cb4fadafb212e16aca94369f8abea8066b036"
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=6a7cb4fadafb212e16aca94369f8abea8066b036#6a7cb4fadafb212e16aca94369f8abea8066b036"
+dependencies = [
+ "icu_normalizer",
+ "procwatch",
+ "rune",
+ "rune-headless",
+ "rune-motion",
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "rune-media"
@@ -2990,6 +3011,16 @@ dependencies = [
  "windows-sys 0.61.2",
  "zeno",
  "zeroize",
+]
+
+[[package]]
+name = "rune-theme-opencode"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=6a7cb4fadafb212e16aca94369f8abea8066b036#6a7cb4fadafb212e16aca94369f8abea8066b036"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "serde_json",
 ]
 
 [[package]]
@@ -3577,7 +3608,9 @@ name = "taskhub"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-kit",
  "rune-notify",
+ "rune-theme-opencode",
  "serde",
  "serde_json",
  "time",

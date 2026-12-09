@@ -275,6 +275,8 @@ fn main() {
     let background_start = args.iter().any(|a| a == "--background");
 
     let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
         poll: Some(ui_surfaces::poll_app),
         setup: Some(setup_app),
         on_key: Some(on_key_main),
