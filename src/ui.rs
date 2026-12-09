@@ -8,7 +8,7 @@ use crate::state::{Tab, TaskHub};
 use crate::store::CatchUp;
 use crate::ui_editor::{Draft, WEEKDAYS, editor_view};
 use rune::{Color, Curve, Cx, Easing, El, ScrollSpec, TextStyle, Transition, col, el, row, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Progress, SegmentedControl, Switch};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
 
 pub(crate) fn kit_of(cx: &Cx<TaskHub>) -> &'static Kit {
     rune_theme_opencode::kit(cx.system_dark())
@@ -230,7 +230,8 @@ fn sidebar(s: &TaskHub, k: &Kit, now: i64) -> El {
                 .color(if s.paused { k.c.warning.fg } else { k.c.text_muted }))
             .child(text(time_label).font(TextStyle::new(22.0, 600.0)).color(k.c.text_base))
             .child(text(title_label).font(k.ty.small).color(k.c.text_muted).truncate())
-            .child(Progress::new(Some(frac)).build(k).w_full().key("next-progress"))
+            .child(el().key("next-progress").w_full().h(4.0).radius(2.0).fill(k.c.layer_02)
+                .child(el().w(168.0 * frac).h(4.0).radius(2.0).fill(k.c.bg_accent)))
             .child(text(format!("{enabled} active · {} rules", s.store.rules.len()))
                 .font(k.ty.caption()).color(k.c.text_faint)))
 }
