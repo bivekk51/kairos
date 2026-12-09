@@ -226,6 +226,9 @@ fn build_rule(s: &TaskHub, d: &Draft, now: i64, off: time::UtcOffset) -> Result<
     if style == AlertStyle::OsNotification {
         actions.clear(); // fire-and-forget: no detectable action
     }
+    if actions.is_empty() && style != AlertStyle::OsNotification {
+        actions.push(ActionKind::Done); // an alert must always be resolvable
+    }
     rule.actions = actions;
     Ok(rule)
 }
