@@ -4,14 +4,14 @@
 
 use crate::alert::tick;
 use crate::model::*;
-use crate::state::{Tab, TaskHub};
+use crate::state::{Tab, Kairos};
 use crate::store::CatchUp;
 use crate::ui_editor::{Draft, WEEKDAYS, editor_view};
 use rune::{Color, Curve, Cx, Easing, El, Icon, ScrollSpec, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch};
 use std::sync::OnceLock;
 
-pub(crate) fn kit_of(cx: &Cx<TaskHub>) -> &'static Kit {
+pub(crate) fn kit_of(cx: &Cx<Kairos>) -> &'static Kit {
     themed_kit(cx.system_dark())
 }
 
@@ -39,11 +39,13 @@ pub(crate) const SLIDERS: Icon = Icon { name: "sliders", view: 24.0, body: r#"<p
 pub(crate) const REPEAT: Icon = Icon { name: "repeat", view: 24.0, body: r#"<path d="m17 2 4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 11v-1a4 4 0 0 1 4-4h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m7 22-4-4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 13v1a4 4 0 0 1-4 4H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"# };
 pub(crate) const CHECK_SQ: Icon = Icon { name: "check-square", view: 24.0, body: r#"<rect x="3" y="3" width="18" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="m8.5 12.5 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"# };
 
+pub(crate) const RING_GAP: Icon = Icon { name: "kairos-ring", view: 24.0, body: r#"<path d="M16.3 4.6 A8.5 8.5 0 1 0 20.4 10.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>"# };
+
 pub(crate) fn icon_el(icon: &'static Icon, size: f32, color: Color) -> El {
     rune::icon(icon, size).color(color)
 }
 
-pub(crate) fn switch_el<F: Fn(&mut TaskHub) + 'static>(key: &str, on: bool, k: &Kit, f: F) -> El {
+pub(crate) fn switch_el<F: Fn(&mut Kairos) + 'static>(key: &str, on: bool, k: &Kit, f: F) -> El {
     Switch::new(on).flat().on_toggle(f).build(k).key(key.to_string())
 }
 
@@ -78,7 +80,7 @@ pub(crate) fn setting_row(
     desc: Option<&str>,
     control: El,
     k: &Kit,
-    toggle: Option<fn(&mut TaskHub)>,
+    toggle: Option<fn(&mut Kairos)>,
 ) -> El {
     let mut left = col().gap(1.0).grow(1.0).min_w(0.0)
         .child(text(label.to_string()).font(TextStyle::new(13.0, 500.0)).color(k.c.text_muted));
@@ -96,7 +98,7 @@ pub(crate) fn setting_row(
         r = r.hover(k.c.hover)
             .focusable(true)
             .press_scale(0.99)
-            .on_press(move |s: &mut TaskHub| t(s));
+            .on_press(move |s: &mut Kairos| t(s));
     }
     r
 }
@@ -137,7 +139,7 @@ fn style_label(style: AlertStyle) -> &'static str {
     }
 }
 
-pub fn next_up_label(s: &TaskHub, now: i64, off: time::UtcOffset) -> String {
+pub fn next_up_label(s: &Kairos, now: i64, off: time::UtcOffset) -> String {
     if s.paused {
         return "Paused — alerts held".into();
     }
@@ -172,7 +174,7 @@ pub fn next_up_label(s: &TaskHub, now: i64, off: time::UtcOffset) -> String {
     }
 }
 
-fn next_up_card_data(s: &TaskHub, now: i64) -> (String, String, f32) {
+fn next_up_card_data(s: &Kairos, now: i64) -> (String, String, f32) {
     if s.paused {
         return ("Paused".into(), "Alerts held".into(), 0.0);
     }
@@ -220,7 +222,7 @@ fn nav_row(key: &str, label: &str, icon: &'static Icon, selected: bool, badge: O
         .role("tab")
         .label(label.to_string())
         .checked(selected)
-        .on_press(move |s: &mut TaskHub| s.tab = tab)
+        .on_press(move |s: &mut Kairos| s.tab = tab)
         .child(icon_el(icon, 16.0, if selected { k.c.text_base } else { k.c.text_muted }))
         .child(text(label.to_string()).font(k.ty.ui)
             .color(if selected { k.c.text_base } else { k.c.text_muted }));
@@ -231,7 +233,7 @@ fn nav_row(key: &str, label: &str, icon: &'static Icon, selected: bool, badge: O
     r
 }
 
-fn sidebar(s: &TaskHub, k: &Kit, now: i64) -> El {
+fn sidebar(s: &Kairos, k: &Kit, now: i64) -> El {
     let enabled = s.store.rules.iter().filter(|r| r.enabled).count();
     let (time_label, title_label, frac) = next_up_card_data(s, now);
     let hist_badge = if s.store.history.is_empty() {
@@ -243,10 +245,10 @@ fn sidebar(s: &TaskHub, k: &Kit, now: i64) -> El {
     col().key("sidebar").w(216.0).h_full().padding(12.0).gap(4.0).fill(k.c.bg_deep)
         .child(row().key("logo").gap(10.0).center_y().px(4.0).py(6.0)
             .child(el().size(28.0, 28.0).radius(k.radius.md).fill(k.c.bg_accent).center()
-                .child(icon_el(&BELL, 16.0, k.c.text_contrast)))
+                .child(icon_el(&RING_GAP, 17.0, k.c.text_contrast)))
             .child(col().gap(0.0)
-                .child(text("TaskHub").font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text("reminders · rituals").font(k.ty.caption()).color(k.c.text_muted))))
+                .child(text("Kairos").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text("on time, on cue").font(k.ty.caption()).color(k.c.text_muted))))
         .child(el().h(12.0))
         .child(nav_row("tab-rules", "Rules", &LIST, s.tab == Tab::Rules, None, k, Tab::Rules))
         .child(nav_row("tab-history", "History", &HISTORY, s.tab == Tab::History, hist_badge, k, Tab::History))
@@ -269,7 +271,7 @@ fn sidebar(s: &TaskHub, k: &Kit, now: i64) -> El {
 
 fn rule_row(r: &AlertRule, selected: bool, k: &Kit, now: i64, off: time::UtcOffset) -> El {
     let id = r.id;
-    let toggle = switch_el(&format!("enable-{id}"), r.enabled, k, move |s: &mut TaskHub| {
+    let toggle = switch_el(&format!("enable-{id}"), r.enabled, k, move |s: &mut Kairos| {
         let now = now_unix();
         let off = local_offset();
         if let Some(rule) = s.rule_mut(id) {
@@ -312,7 +314,7 @@ fn rule_row(r: &AlertRule, selected: bool, k: &Kit, now: i64, off: time::UtcOffs
         .focusable(true)
         .transition(Transition::opacity())
         .transition_motion(Curve::tween(0.18, Easing::EASE_OUT), Curve::tween(0.18, Easing::EASE_OUT))
-        .on_press(move |s: &mut TaskHub| {
+        .on_press(move |s: &mut Kairos| {
             if let Some(r) = s.rule(id).cloned() {
                 let off = local_offset();
                 s.draft = Some(Draft::from_rule(&r, off));
@@ -339,7 +341,7 @@ fn group_label(label: &str, k: &Kit) -> El {
         .child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted))
 }
 
-fn rules_tab(s: &TaskHub, k: &Kit, now: i64, off: time::UtcOffset) -> El {
+fn rules_tab(s: &Kairos, k: &Kit, now: i64, off: time::UtcOffset) -> El {
     let editing_id = s.draft.as_ref().and_then(|d| d.editing);
     let mut list = col().key("list").w(292.0).gap(6.0);
     if s.store.rules.is_empty() {
@@ -367,13 +369,13 @@ fn rules_tab(s: &TaskHub, k: &Kit, now: i64, off: time::UtcOffset) -> El {
         None => el().grow(1.0).center()
             .child(col().gap(10.0).center()
                 .child(el().size(48.0, 48.0).radius(24.0).fill(k.c.layer_02).center()
-                    .child(icon_el(&BELL, 20.0, k.c.text_muted)))
+                    .child(icon_el(&RING_GAP, 22.0, k.c.text_muted)))
                 .child(text("Nothing selected").font(TextStyle::new(15.0, 600.0)).color(k.c.text_base))
                 .child(text("Pick a rule on the left, or create a new one.")
                     .font(k.ty.ui).color(k.c.text_muted))
                 .child(Button::new("+ New rule")
                     .variant(ButtonVariant::Submit)
-                    .on_press(|s: &mut TaskHub| {
+                    .on_press(|s: &mut Kairos| {
                         s.draft = Some(Draft::new(Kind::Reminder));
                     })
                     .build(k)
@@ -396,7 +398,7 @@ fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
     Badge::new(label).variant(variant).build(k)
 }
 
-fn history_tab(s: &TaskHub, k: &Kit, off: time::UtcOffset) -> El {
+fn history_tab(s: &Kairos, k: &Kit, off: time::UtcOffset) -> El {
     let events: Vec<&crate::store::HistoryEvent> = s.store.history.iter().rev().take(120).collect();
     let rows: Vec<El> = if events.is_empty() {
         vec![row().key("hist-empty").h(36.0).px(12.0).center_y()
@@ -414,25 +416,25 @@ fn history_tab(s: &TaskHub, k: &Kit, off: time::UtcOffset) -> El {
         .child(section("history-group", "Recent activity", rows, k))
 }
 
-fn pick_catchup(s: &mut TaskHub, i: usize) {
+fn pick_catchup(s: &mut Kairos, i: usize) {
     s.store.settings.catch_up = if i == 0 { CatchUp::FireOnceOnWake } else { CatchUp::SkipMissedRituals };
     s.mark_dirty();
 }
 
-fn toggle_launch(s: &mut TaskHub) {
+fn toggle_launch(s: &mut Kairos) {
     s.store.settings.launch_at_login = !s.store.settings.launch_at_login;
     s.mark_dirty();
     let want = s.store.settings.launch_at_login;
     crate::apply_launch_at_login(s.app_handle.clone(), want);
 }
 
-fn toggle_pause(s: &mut TaskHub) {
+fn toggle_pause(s: &mut Kairos) {
     s.paused = !s.paused;
     s.fx.tray_dirty = true;
 }
 
-fn stepper(key: &str, value: u32, k: &Kit, dec: fn(&mut TaskHub), inc: fn(&mut TaskHub)) -> El {
-    let btn = |kk: &str, glyph: &str, f: fn(&mut TaskHub)| {
+fn stepper(key: &str, value: u32, k: &Kit, dec: fn(&mut Kairos), inc: fn(&mut Kairos)) -> El {
+    let btn = |kk: &str, glyph: &str, f: fn(&mut Kairos)| {
         el().key(kk.to_string()).role("button").label(glyph.to_string()).focusable(true)
             .size(26.0, 26.0).center().radius(k.radius.md).fill(k.c.layer_02)
             .border(1.0, k.c.border_weak)
@@ -445,7 +447,7 @@ fn stepper(key: &str, value: u32, k: &Kit, dec: fn(&mut TaskHub), inc: fn(&mut T
         .child(btn(&format!("{key}-inc"), "+", inc))
 }
 
-fn settings_tab(s: &TaskHub, k: &Kit) -> El {
+fn settings_tab(s: &Kairos, k: &Kit) -> El {
     let st = &s.store.settings;
     let catch_idx = if st.catch_up == CatchUp::FireOnceOnWake { 0 } else { 1 };
     col().key("settings").w_full().grow(1.0).min_h(0.0).gap(24.0).padding(2.0)
@@ -458,31 +460,31 @@ fn settings_tab(s: &TaskHub, k: &Kit) -> El {
         .child(section("set-missed", "Missed alerts", vec![
             setting_row("catch-row", "Missed while asleep / paused", Some("Applied on wake or unpause"),
                 SegmentedControl::new(&["Fire once", "Skip missed"], Some(catch_idx))
-                    .on_pick(|s: &mut TaskHub, i, _tx| pick_catchup(s, i))
+                    .on_pick(|s: &mut Kairos, i, _tx| pick_catchup(s, i))
                     .build(k)
                     .key("catch"), k, None),
         ], k))
         .child(section("set-timings", "Timings", vec![
             setting_row("snooze-row", "Default snooze", None,
                 stepper("snooze", st.default_snooze_mins, k,
-                    |s: &mut TaskHub| {
+                    |s: &mut Kairos| {
                         let v = &mut s.store.settings.default_snooze_mins;
                         *v = (*v).saturating_sub(1).max(1);
                         s.mark_dirty();
                     },
-                    |s: &mut TaskHub| {
+                    |s: &mut Kairos| {
                         let v = &mut s.store.settings.default_snooze_mins;
                         *v = (*v + 1).min(120);
                         s.mark_dirty();
                     }), k, None),
             setting_row("hardcap-row", "Blocking hard cap", Some("Auto-snoozes a blocking alert after this long"),
                 stepper("hardcap", st.hard_cap_min, k,
-                    |s: &mut TaskHub| {
+                    |s: &mut Kairos| {
                         let v = &mut s.store.settings.hard_cap_min;
                         *v = (*v).saturating_sub(1).max(1);
                         s.mark_dirty();
                     },
-                    |s: &mut TaskHub| {
+                    |s: &mut Kairos| {
                         let v = &mut s.store.settings.hard_cap_min;
                         *v = (*v + 1).min(120);
                         s.mark_dirty();
@@ -491,7 +493,7 @@ fn settings_tab(s: &TaskHub, k: &Kit) -> El {
         .scroll(ScrollSpec::default())
 }
 
-pub fn view(s: &TaskHub, cx: &mut Cx<TaskHub>) -> El {
+pub fn view(s: &Kairos, cx: &mut Cx<Kairos>) -> El {
     let k = kit_of(cx);
     let now = now_unix();
     let off = local_offset();
@@ -514,7 +516,7 @@ pub fn view(s: &TaskHub, cx: &mut Cx<TaskHub>) -> El {
         .child(Button::new("+ New rule")
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Large)
-            .on_press(|s: &mut TaskHub| {
+            .on_press(|s: &mut Kairos| {
                 s.tab = Tab::Rules;
                 s.draft = Some(Draft::new(Kind::Reminder));
             })
@@ -545,7 +547,7 @@ mod tests {
     use rune::{Env, Runtime};
     use std::path::PathBuf;
 
-    fn tap(rt: &mut Runtime<TaskHub>, key: &str) {
+    fn tap(rt: &mut Runtime<Kairos>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("key {key} not found"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -557,7 +559,7 @@ mod tests {
         let mut store = Store::default_with_presets(1_700_000_000);
         store.rules.clear();
         store.next_id = 1;
-        let state = TaskHub::new(store, PathBuf::from("unused.json"));
+        let state = Kairos::new(store, PathBuf::from("unused.json"));
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(state, view, (1000.0, 860.0), env);
         rt.frame(0.0);
@@ -589,7 +591,7 @@ mod tests {
         let mut store = Store::default_with_presets(1_700_000_000);
         store.rules.clear();
         store.next_id = 1;
-        let state = TaskHub::new(store, PathBuf::from("unused.json"));
+        let state = Kairos::new(store, PathBuf::from("unused.json"));
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(state, view, (1000.0, 860.0), env);
         rt.frame(0.0);
@@ -629,7 +631,7 @@ mod tests {
             next_fire_at: None,
         }];
         store.next_id = 6;
-        let state = TaskHub::new(store, PathBuf::from("unused.json"));
+        let state = Kairos::new(store, PathBuf::from("unused.json"));
         let env = Env { system_dark: true, scale: 2.0 };
         let mut rt = Runtime::new(state, view, (880.0, 600.0), env);
         rt.frame(0.0);

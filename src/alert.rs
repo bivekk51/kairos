@@ -3,7 +3,7 @@
 //! dirty); the poll wrapper drains `TickFx` into real Rune/notify calls.
 
 use crate::model::*;
-use crate::state::{TaskHub, ToastState};
+use crate::state::{Kairos, ToastState};
 use crate::store::{CatchUp, HistoryEvent};
 use time::UtcOffset;
 
@@ -87,14 +87,14 @@ struct FireFlags {
     hardcap_used: bool,
 }
 
-fn record(s: &mut TaskHub, rule_id: u64, outcome: Outcome, now: i64) {
+fn record(s: &mut Kairos, rule_id: u64, outcome: Outcome, now: i64) {
     let title = s.rule(rule_id).map(|r| r.title.clone()).unwrap_or_default();
     s.store.record(HistoryEvent { rule_id, title, outcome, at: now });
     s.mark_dirty();
 }
 
 /// Resolve an occurrence on its rule: history + lifecycle matrix.
-fn finish(s: &mut TaskHub, rule_id: u64, outcome: Outcome, scheduled_fire: i64, action_at: i64, off: UtcOffset) {
+fn finish(s: &mut Kairos, rule_id: u64, outcome: Outcome, scheduled_fire: i64, action_at: i64, off: UtcOffset) {
     record(s, rule_id, outcome, action_at);
     if let Some(rule) = s.rule_mut(rule_id) {
         resolve_outcome(rule, outcome, scheduled_fire, action_at, off);
@@ -102,7 +102,7 @@ fn finish(s: &mut TaskHub, rule_id: u64, outcome: Outcome, scheduled_fire: i64, 
     s.mark_dirty();
 }
 
-fn sync_alert_window(s: &mut TaskHub) {
+fn sync_alert_window(s: &mut Kairos) {
     let want = s.foreground.is_some();
     if want && !s.alert_window_open {
         s.fx.open_alert = true;
@@ -113,7 +113,7 @@ fn sync_alert_window(s: &mut TaskHub) {
     }
 }
 
-fn show_next_toast(s: &mut TaskHub) {
+fn show_next_toast(s: &mut Kairos) {
     // The OLDEST toast is the visible one; newer toasts wait their turn.
     if s.toast_occ_shown.is_some_and(|occ| s.toasts.iter().any(|t| t.occ == occ)) {
         return;
@@ -137,7 +137,7 @@ fn show_next_toast(s: &mut TaskHub) {
     }
 }
 
-fn hide_toast_overlay(s: &mut TaskHub) {
+fn hide_toast_overlay(s: &mut Kairos) {
     if s.toast_occ_shown.take().is_some() {
         s.fx.hide_toast = true;
         s.fx.show_toast = None;
@@ -156,7 +156,7 @@ fn blocking_actions(actions: &[ActionKind]) -> Vec<ActionKind> {
     out
 }
 
-fn activate(s: &mut TaskHub, occ: u64, rule_id: u64, scheduled_fire: i64, flags: FireFlags, now: i64) {
+fn activate(s: &mut Kairos, occ: u64, rule_id: u64, scheduled_fire: i64, flags: FireFlags, now: i64) {
     let Some(rule) = s.rule(rule_id).cloned() else { return };
     let style = if flags.escalated { AlertStyle::ModalBlocking } else { rule.style };
     let escalate_at = if !flags.escalated && style == AlertStyle::ModalClosable {
@@ -195,7 +195,7 @@ fn activate(s: &mut TaskHub, occ: u64, rule_id: u64, scheduled_fire: i64, flags:
     sync_alert_window(s);
 }
 
-fn promote_next(s: &mut TaskHub, now: i64) {
+fn promote_next(s: &mut Kairos, now: i64) {
     if s.paused {
         return; // queued alerts are held until resume (tick promotes then)
     }
@@ -219,7 +219,7 @@ fn promote_next(s: &mut TaskHub, now: i64) {
     }
 }
 
-fn dispatch(s: &mut TaskHub, rule_id: u64, scheduled_fire: i64, flags: FireFlags, occ: Option<u64>, now: i64, off: UtcOffset) {
+fn dispatch(s: &mut Kairos, rule_id: u64, scheduled_fire: i64, flags: FireFlags, occ: Option<u64>, now: i64, off: UtcOffset) {
     let Some(rule) = s.rule(rule_id).cloned() else { return };
     // Occurrence is in flight: no next fire until it resolves.
     if let Some(r) = s.rule_mut(rule_id) {
@@ -288,7 +288,7 @@ fn dispatch(s: &mut TaskHub, rule_id: u64, scheduled_fire: i64, flags: FireFlags
     }
 }
 
-fn push_snooze(s: &mut TaskHub, occ: u64, rule_id: u64, escalated: bool, hardcap_used: bool, snooze_mins: u32, now: i64) {
+fn push_snooze(s: &mut Kairos, occ: u64, rule_id: u64, escalated: bool, hardcap_used: bool, snooze_mins: u32, now: i64) {
     if occ == 0 {
         return; // surface preview: never touches rules, timers, or history
     }
@@ -302,7 +302,7 @@ fn push_snooze(s: &mut TaskHub, occ: u64, rule_id: u64, escalated: bool, hardcap
     record(s, rule_id, Outcome::Snoozed, now);
 }
 
-pub fn resolve_active(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
+pub fn resolve_active(s: &mut Kairos, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
     let fg = match &s.foreground {
         Some(f) if f.occ == occ => f.clone(),
         _ => return false,
@@ -337,7 +337,7 @@ pub fn resolve_active(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64
     }
 }
 
-pub fn resolve_toast(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
+pub fn resolve_toast(s: &mut Kairos, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
     let Some(idx) = s.toasts.iter().position(|t| t.occ == occ) else { return false };
     let t = s.toasts[idx].clone();
     let (actions, snooze_mins) = match s.rule(t.rule_id) {
@@ -366,7 +366,7 @@ pub fn resolve_toast(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64,
     true
 }
 
-pub fn resolve_unresolved(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
+pub fn resolve_unresolved(s: &mut Kairos, occ: u64, action: ResolveAction, now: i64, off: UtcOffset) -> bool {
     let Some(idx) = s.unresolved.iter().position(|u| u.occ == occ) else { return false };
     let u = s.unresolved[idx].clone();
     match action {
@@ -386,7 +386,7 @@ pub fn resolve_unresolved(s: &mut TaskHub, occ: u64, action: ResolveAction, now:
 }
 
 /// Advance all timers/state to `now`. Returns true if anything changed.
-pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
+pub fn tick(s: &mut Kairos, now: i64, off: UtcOffset) -> bool {
     let mut changed = false;
 
     if !s.paused {
@@ -535,7 +535,7 @@ pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
 }
 
 /// Every unix time the scheduler thread must wake for; empty while paused.
-pub fn deadlines(s: &TaskHub) -> Vec<i64> {
+pub fn deadlines(s: &Kairos) -> Vec<i64> {
     if s.paused {
         // New firings are held, but timers for already-visible alerts
         // (hard cap, break end, escalation, toast expiry) keep running.
@@ -597,7 +597,7 @@ pub fn deadlines(s: &TaskHub) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::TaskHub;
+    use crate::state::Kairos;
     use crate::store::{CatchUp, Store};
     use std::collections::VecDeque;
     use std::path::PathBuf;
@@ -624,11 +624,11 @@ mod tests {
         }
     }
 
-    fn hub(rules: Vec<AlertRule>) -> TaskHub {
+    fn hub(rules: Vec<AlertRule>) -> Kairos {
         let mut store = Store::default_with_presets(T);
         store.rules = rules;
         store.history = VecDeque::new();
-        TaskHub::new(store, PathBuf::from("unused.json"))
+        Kairos::new(store, PathBuf::from("unused.json"))
     }
 
     #[test]

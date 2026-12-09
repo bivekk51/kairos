@@ -111,21 +111,41 @@ impl TruncateOverflow for VecDeque<HistoryEvent> {
     }
 }
 
-/// `$XDG_CONFIG_HOME/taskhub/store.json`, else `~/.config/taskhub/store.json`.
+/// `$XDG_CONFIG_HOME/kairos/store.json`, else `~/.config/kairos/store.json`.
+/// Migrates a pre-rename `taskhub` store forward on first use.
 pub fn app_data_file() -> PathBuf {
+    let new = kairos_path();
+    migrate_legacy(&new);
+    new
+}
+
+fn kairos_path() -> PathBuf {
     if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
         if !x.is_empty() {
-            return PathBuf::from(x).join("taskhub").join("store.json");
+            return PathBuf::from(x).join("kairos").join("store.json");
         }
     }
     if let Ok(h) = std::env::var("HOME") {
         if !h.is_empty() {
-            return PathBuf::from(h).join(".config").join("taskhub").join("store.json");
+            return PathBuf::from(h).join(".config").join("kairos").join("store.json");
         }
     }
-    std::env::temp_dir().join("taskhub").join("store.json")
+    std::env::temp_dir().join("kairos").join("store.json")
 }
 
+fn migrate_legacy(new: &Path) {
+    if new.exists() {
+        return;
+    }
+    let Some(grand) = new.parent().and_then(|p| p.parent()) else { return };
+    let old = grand.join("taskhub").join("store.json");
+    if old.exists() {
+        if let Some(parent) = new.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::rename(&old, new);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

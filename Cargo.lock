@@ -1482,6 +1482,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kairos"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "rune-notify",
+ "rune-theme-opencode",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3601,19 +3614,6 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
-]
-
-[[package]]
-name = "taskhub"
-version = "0.1.0"
-dependencies = [
- "rune",
- "rune-kit",
- "rune-notify",
- "rune-theme-opencode",
- "serde",
- "serde_json",
- "time",
 ]
 
 [[package]]

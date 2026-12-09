@@ -1,5 +1,5 @@
-//! TaskHub — lean tray-resident reminders/tasks/interval rituals on Rune.
-//! See docs/superpowers/specs/2026-12-09-taskhub-design.md.
+//! Kairos — lean tray-resident reminders/tasks/interval rituals on Rune.
+//! See docs/superpowers/specs/2026-12-09-kairos-design.md.
 
 #![forbid(unsafe_code)]
 
@@ -15,14 +15,14 @@ mod ui_surfaces;
 use alert::{ResolveAction, resolve_active, resolve_toast, resolve_unresolved, tick};
 use model::{Kind, local_offset, now_unix};
 use rune::{AppHandle, Key, KeyEvent, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
-use state::{Tab, TaskHub};
+use state::{Tab, Kairos};
 use std::sync::{Arc, Mutex};
 use store::{HistoryEvent, Store};
 use ui_editor::Draft;
 
-fn init_state() -> TaskHub {
+fn init_state() -> Kairos {
     let path = store::app_data_file();
-    let mut s = TaskHub::new(Store::load(&path), path);
+    let mut s = Kairos::new(Store::load(&path), path);
     // Open with the first active rule selected so the editor pane is alive
     // on first paint instead of an empty placeholder.
     if let Some(r) = s.store.rules.iter().find(|r| r.enabled)
@@ -34,12 +34,12 @@ fn init_state() -> TaskHub {
     s
 }
 
-fn scene_editor(s: &mut TaskHub) {
+fn scene_editor(s: &mut Kairos) {
     s.tab = Tab::Rules;
     s.draft = Some(Draft::new(Kind::Task));
 }
 
-fn scene_history(s: &mut TaskHub) {
+fn scene_history(s: &mut Kairos) {
     let now = now_unix();
     s.tab = Tab::History;
     s.store.record(HistoryEvent {
@@ -56,11 +56,11 @@ fn scene_history(s: &mut TaskHub) {
     });
 }
 
-fn scene_settings(s: &mut TaskHub) {
+fn scene_settings(s: &mut Kairos) {
     s.tab = Tab::Settings;
 }
 
-fn seed_due(s: &mut TaskHub, style: model::AlertStyle, title: &str, kind: model::Kind) {
+fn seed_due(s: &mut Kairos, style: model::AlertStyle, title: &str, kind: model::Kind) {
     let now = now_unix();
     s.store.rules.retain(|r| r.id != 99);
     s.store.rules.push(model::AlertRule {
@@ -82,25 +82,25 @@ fn seed_due(s: &mut TaskHub, style: model::AlertStyle, title: &str, kind: model:
     alert::tick(s, now, model::local_offset());
 }
 
-fn scene_blocking(s: &mut TaskHub) {
+fn scene_blocking(s: &mut Kairos) {
     seed_due(s, model::AlertStyle::ModalBlocking, "Finish the report", model::Kind::Task);
 }
 
-fn scene_break(s: &mut TaskHub) {
+fn scene_break(s: &mut Kairos) {
     seed_due(s, model::AlertStyle::FullscreenBreak { break_secs: 20 }, "20-20-20 eye break", model::Kind::Ritual);
 }
 
-fn scene_toast(s: &mut TaskHub) {
+fn scene_toast(s: &mut Kairos) {
     seed_due(s, model::AlertStyle::ToastPopup { auto_hide_secs: 8 }, "Drink water", model::Kind::Ritual);
 }
 
-fn setup_app(s: &mut TaskHub, waker: rune::Waker) {
+fn setup_app(s: &mut Kairos, waker: rune::Waker) {
     let sched = s.sched.clone();
     sched.arm(alert::deadlines(s));
     sched.spawn(move || waker());
 }
 
-fn on_key_main(_s: &mut TaskHub, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn on_key_main(_s: &mut Kairos, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Command('q') => {
             tx.quit();
@@ -114,8 +114,8 @@ fn on_key_main(_s: &mut TaskHub, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn on_close_main(_s: &mut TaskHub, _tx: &mut Tx) {
-    eprintln!("taskhub: window closed; still running in the tray");
+fn on_close_main(_s: &mut Kairos, _tx: &mut Tx) {
+    eprintln!("kairos: window closed; still running in the tray");
 }
 
 fn tray_icon() -> TrayIcon {
@@ -129,7 +129,10 @@ fn tray_icon() -> TrayIcon {
             let dist = (dx * dx + dy * dy).sqrt();
             let ring = (1.5 - (dist - 12.5).abs()).clamp(0.0, 1.0);
             let dot = (4.5 - dist).clamp(0.0, 1.0);
-            let alpha = (ring.max(dot) * 255.0).round() as u8;
+            // Kairos mark: a ring with a gap at the top (the arrow's opening).
+            let ang = dy.atan2(dx);
+            let in_gap = (ang + std::f32::consts::FRAC_PI_2).abs() < 0.38;
+            let alpha = if in_gap && dist > 8.0 { 0 } else { (ring.max(dot) * 255.0).round() as u8 };
             let idx = ((y * SIZE + x) * 4) as usize;
             pixels[idx..idx + 4].copy_from_slice(&[89, 166, 255, alpha]);
         }
@@ -139,7 +142,7 @@ fn tray_icon() -> TrayIcon {
 
 fn tray_menu(paused: bool, next_label: &str) -> Vec<TrayItem> {
     vec![
-        TrayItem::action("open", "Open TaskHub"),
+        TrayItem::action("open", "Open Kairos"),
         TrayItem::action("next", next_label.to_string()),
         TrayItem::check("pause", "Pause all", paused),
         TrayItem::Separator,
@@ -147,15 +150,15 @@ fn tray_menu(paused: bool, next_label: &str) -> Vec<TrayItem> {
     ]
 }
 
-fn create_tray(handle: &AppHandle<TaskHub>) {
+fn create_tray(handle: &AppHandle<Kairos>) {
     let slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
     let slot_for_state = slot.clone();
-    handle.update(move |s: &mut TaskHub, _tx: &mut Tx| {
+    handle.update(move |s: &mut Kairos, _tx: &mut Tx| {
         s.tray_slot = Some(slot_for_state);
     });
     let app_cb = handle.clone();
-    let spec = TraySpec::new("dev.taskhub", "TaskHub", tray_icon())
-        .tooltip("TaskHub")
+    let spec = TraySpec::new("dev.kairos", "Kairos", tray_icon())
+        .tooltip("Kairos")
         .menu(tray_menu(false, "Next: —"));
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token } => {
@@ -169,7 +172,7 @@ fn create_tray(handle: &AppHandle<TaskHub>) {
             "open" | "next" => app_cb.open(),
             "pause" => {
                 let app = app_cb.clone();
-                app.update(|s: &mut TaskHub, _tx: &mut Tx| {
+                app.update(|s: &mut Kairos, _tx: &mut Tx| {
                     s.paused = !s.paused;
                     s.fx.tray_dirty = true;
                 });
@@ -182,16 +185,16 @@ fn create_tray(handle: &AppHandle<TaskHub>) {
         Ok(tray) => {
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tray);
         }
-        Err(err) => eprintln!("taskhub: tray unavailable: {err}"),
+        Err(err) => eprintln!("kairos: tray unavailable: {err}"),
     }
 }
 
-fn init_notify(handle: AppHandle<TaskHub>) {
-    let identity = rune_notify::Identity::new("dev.taskhub", "TaskHub");
+fn init_notify(handle: AppHandle<Kairos>) {
+    let identity = rune_notify::Identity::new("dev.kairos", "Kairos");
     if let Err(e) = rune_notify::register(&identity) {
-        eprintln!("taskhub: notification registration failed: {e}");
+        eprintln!("kairos: notification registration failed: {e}");
     }
-    rune_notify::request_permission(|p| eprintln!("taskhub: notification permission: {p:?}"));
+    rune_notify::request_permission(|p| eprintln!("kairos: notification permission: {p:?}"));
     rune_notify::on_click(move |click| {
         let Some(occ) = click.id.strip_prefix("occ-").and_then(|n| n.parse::<u64>().ok()) else {
             return;
@@ -201,7 +204,7 @@ fn init_notify(handle: AppHandle<TaskHub>) {
             Some("snooze") => ResolveAction::Snooze,
             _ => return,
         };
-        handle.update(move |s: &mut TaskHub, _tx: &mut Tx| {
+        handle.update(move |s: &mut Kairos, _tx: &mut Tx| {
             let now = now_unix();
             let off = local_offset();
             if !resolve_unresolved(s, occ, action, now, off)
@@ -216,11 +219,11 @@ fn init_notify(handle: AppHandle<TaskHub>) {
 
 /// Apply the launch-at-login setting off the UI thread (Rune's login-item
 /// calls may block briefly); the result is written back into settings.
-pub fn apply_launch_at_login(app: Option<AppHandle<TaskHub>>, enabled: bool) {
+pub fn apply_launch_at_login(app: Option<AppHandle<Kairos>>, enabled: bool) {
     std::thread::spawn(move || {
         let opts = rune::login_item::LoginItemOptions::default()
-            .app_id("dev.taskhub")
-            .display_name("TaskHub")
+            .app_id("dev.kairos")
+            .display_name("Kairos")
             .args(["--background"]);
         let result = if enabled {
             rune::login_item::enable_with(&opts)
@@ -230,12 +233,12 @@ pub fn apply_launch_at_login(app: Option<AppHandle<TaskHub>>, enabled: bool) {
         let applied = match result {
             Ok(st) => st.is_enabled(),
             Err(e) => {
-                eprintln!("taskhub: launch-at-login change failed: {e}");
+                eprintln!("kairos: launch-at-login change failed: {e}");
                 rune::login_item::status_with(&opts).is_enabled()
             }
         };
         if let Some(app) = app {
-            app.update(move |s: &mut TaskHub, _tx: &mut Tx| {
+            app.update(move |s: &mut Kairos, _tx: &mut Tx| {
                 if s.store.settings.launch_at_login != applied {
                     s.store.settings.launch_at_login = applied;
                     s.mark_dirty();
@@ -290,7 +293,7 @@ fn main() {
             ("toast", scene_toast),
         ],
         min_size: Some((840.0, 560.0)),
-        ..rune::AppSpec::new("TaskHub", (920.0, 620.0), init_state, ui::view)
+        ..rune::AppSpec::new("Kairos", (920.0, 620.0), init_state, ui::view)
     };
     let mut app = rune::App::new(spec)
         .keep_running()
@@ -305,7 +308,7 @@ fn main() {
     let handle = app.handle();
     {
         let h = handle.clone();
-        handle.update(move |s: &mut TaskHub, _tx: &mut Tx| {
+        handle.update(move |s: &mut Kairos, _tx: &mut Tx| {
             s.app_handle = Some(h);
             s.notify_enabled = !headless;
         });

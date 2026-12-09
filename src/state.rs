@@ -21,7 +21,7 @@ pub enum Tab {
 
 /// State of the single reusable toast overlay window.
 pub struct ToastState {
-    pub app: Option<AppHandle<TaskHub>>,
+    pub app: Option<AppHandle<Kairos>>,
     pub occ: u64,
     pub title: String,
     pub body: String,
@@ -29,7 +29,7 @@ pub struct ToastState {
     pub snooze_mins: u32,
 }
 
-pub struct TaskHub {
+pub struct Kairos {
     pub store: Store,
     pub store_path: PathBuf,
     pub sched: Arc<SchedShared>,
@@ -48,7 +48,7 @@ pub struct TaskHub {
     pub alert_window_open: bool,
     /// Post real OS notifications (off in tests/headless scenes unless set).
     pub notify_enabled: bool,
-    pub app_handle: Option<AppHandle<TaskHub>>,
+    pub app_handle: Option<AppHandle<Kairos>>,
     pub toast_handle: Option<OverlayHandle<ToastState>>,
     pub toast_occ_shown: Option<u64>,
     pub alert_handle: Option<WindowHandle>,
@@ -60,9 +60,9 @@ pub struct TaskHub {
     pub last_saved: Option<i64>,
 }
 
-impl TaskHub {
+impl Kairos {
     pub fn new(store: Store, store_path: PathBuf) -> Self {
-        TaskHub {
+        Kairos {
             store,
             store_path,
             sched: SchedShared::new(),

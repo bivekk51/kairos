@@ -4,7 +4,7 @@
 
 use crate::alert::{ResolveAction, deadlines, resolve_active, resolve_toast, tick};
 use crate::model::*;
-use crate::state::{TaskHub, ToastState};
+use crate::state::{Kairos, ToastState};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use rune::{
     Align, CloseResponse, Cx, El, Key, KeyEvent, OverlaySpec, SharedWindowSpec, TextStyle, Tx,
@@ -13,7 +13,7 @@ use rune::{
 
 /// Escape handling for the alert window: swallowed for Blocking/Break,
 /// dismisses a closable modal. Returns true if the key was consumed.
-pub fn alert_escape(s: &mut TaskHub) -> bool {
+pub fn alert_escape(s: &mut Kairos) -> bool {
     let Some(fg) = s.foreground.clone() else { return false };
     match fg.style {
         AlertStyle::ModalBlocking | AlertStyle::FullscreenBreak { .. } => true,
@@ -23,7 +23,7 @@ pub fn alert_escape(s: &mut TaskHub) -> bool {
 
 /// Window-close handling: Defer (keep open) for Blocking/Break; a closable
 /// modal resolves Dismissed and closes.
-pub fn alert_close_request(s: &mut TaskHub) -> CloseResponse {
+pub fn alert_close_request(s: &mut Kairos) -> CloseResponse {
     let Some(fg) = s.foreground.clone() else { return CloseResponse::Close };
     match fg.style {
         AlertStyle::ModalBlocking | AlertStyle::FullscreenBreak { .. } => CloseResponse::Defer,
@@ -37,32 +37,32 @@ pub fn alert_close_request(s: &mut TaskHub) -> CloseResponse {
     }
 }
 
-fn on_key_capture(s: &mut TaskHub, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn on_key_capture(s: &mut Kairos, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     ev.key == Key::Escape && alert_escape(s)
 }
 
-fn on_close_request(s: &mut TaskHub, _tx: &mut Tx) -> CloseResponse {
+fn on_close_request(s: &mut Kairos, _tx: &mut Tx) -> CloseResponse {
     alert_close_request(s)
 }
 
-pub fn alert_spec() -> SharedWindowSpec<TaskHub> {
-    SharedWindowSpec::new("alert", "TaskHub Alert", (520.0, 360.0), alert_view)
+pub fn alert_spec() -> SharedWindowSpec<Kairos> {
+    SharedWindowSpec::new("alert", "Kairos Alert", (520.0, 360.0), alert_view)
         .poll(poll_app)
         .on_key_capture(on_key_capture)
         .on_close_request(on_close_request)
 }
 
-fn resolve_f<F: Fn(&mut TaskHub, u64, ResolveAction, i64, time::UtcOffset) -> bool>(
+fn resolve_f<F: Fn(&mut Kairos, u64, ResolveAction, i64, time::UtcOffset) -> bool>(
     occ: u64,
     action: ResolveAction,
     f: F,
-) -> impl Fn(&mut TaskHub) {
-    move |s: &mut TaskHub| {
+) -> impl Fn(&mut Kairos) {
+    move |s: &mut Kairos| {
         f(s, occ, action, now_unix(), local_offset());
     }
 }
 
-pub fn alert_view(s: &TaskHub, cx: &mut Cx<TaskHub>) -> El {
+pub fn alert_view(s: &Kairos, cx: &mut Cx<Kairos>) -> El {
     let k = rune_theme_opencode::kit(cx.system_dark());
     let Some(fg) = &s.foreground else {
         return col().w_full().h_full().fill(k.c.bg_base);
@@ -151,7 +151,7 @@ fn modal_view(fg: &crate::alert::ActiveAlert, k: &Kit, closable: bool) -> El {
     if closable {
         backdrop.on_press(resolve_f(occ, ResolveAction::Outcome(Outcome::Dismissed), resolve_active))
     } else {
-        backdrop.on_press(|_s: &mut TaskHub| {})
+        backdrop.on_press(|_s: &mut Kairos| {})
     }
 }
 
@@ -161,7 +161,7 @@ pub fn toast_view(s: &ToastState, cx: &mut Cx<ToastState>) -> El {
     let act = |action: ResolveAction| move |st: &mut ToastState| {
         let occ = occ;
         if let Some(app) = st.app.clone() {
-            app.update(move |mh: &mut TaskHub, _tx: &mut Tx| {
+            app.update(move |mh: &mut Kairos, _tx: &mut Tx| {
                 let now = now_unix();
                 let off = local_offset();
                 resolve_toast(mh, occ, action, now, off);
@@ -202,14 +202,14 @@ pub fn toast_view(s: &ToastState, cx: &mut Cx<ToastState>) -> El {
     card.child(buttons)
 }
 
-fn show_toast(s: &mut TaskHub, ts: ToastState) {
+fn show_toast(s: &mut Kairos, ts: ToastState) {
     if let Some(old) = s.toast_handle.take() {
         old.close();
     }
     if let Some(app) = &s.app_handle {
         let handle = app.overlay(move || {
             (
-                OverlaySpec::new("taskhub-toast", (340.0, 120.0), toast_view)
+                OverlaySpec::new("kairos-toast", (340.0, 120.0), toast_view)
                     .margin(16.0)
                     .align(Align::End)
                     .inset(12.0)
@@ -231,7 +231,7 @@ pub(crate) fn post_notification(occ: u64, title: &str, body: &str) {
 }
 
 /// Drain engine side-effect requests into real windows/notifications.
-pub fn apply_fx(s: &mut TaskHub, tx: &mut Tx) {
+pub fn apply_fx(s: &mut Kairos, tx: &mut Tx) {
     let fx = std::mem::take(&mut s.fx);
     if fx.hide_toast {
         if let Some(h) = s.toast_handle.take() {
@@ -257,7 +257,7 @@ pub fn apply_fx(s: &mut TaskHub, tx: &mut Tx) {
 }
 
 /// Save when dirty; on failure keep the dirty flag (next poll retries) and log.
-pub fn persist(s: &mut TaskHub) -> bool {
+pub fn persist(s: &mut Kairos) -> bool {
     if !s.dirty {
         return true;
     }
@@ -267,7 +267,7 @@ pub fn persist(s: &mut TaskHub) -> bool {
             true
         }
         Err(e) => {
-            eprintln!("taskhub: saving {} failed: {e}", s.store_path.display());
+            eprintln!("kairos: saving {} failed: {e}", s.store_path.display());
             false
         }
     }
@@ -277,7 +277,7 @@ pub fn persist(s: &mut TaskHub) -> bool {
 /// effects, re-arm the scheduler thread, persist when dirty.
 fn tray_menu(paused: bool, next_label: &str) -> Vec<rune::TrayItem> {
     vec![
-        rune::TrayItem::action("open", "Open TaskHub"),
+        rune::TrayItem::action("open", "Open Kairos"),
         rune::TrayItem::action("next", next_label.to_string()),
         rune::TrayItem::check("pause", "Pause all", paused),
         rune::TrayItem::Separator,
@@ -285,20 +285,20 @@ fn tray_menu(paused: bool, next_label: &str) -> Vec<rune::TrayItem> {
     ]
 }
 
-fn tray_refresh(s: &mut TaskHub) {
+fn tray_refresh(s: &mut Kairos) {
     s.fx.tray_dirty = false;
     if let Some(slot) = &s.tray_slot {
         if let Ok(g) = slot.lock() {
             if let Some(tray) = g.as_ref() {
                 let next = crate::ui::next_up_label(s, now_unix(), local_offset());
                 tray.set_menu(tray_menu(s.paused, &next));
-                tray.set_tooltip(format!("TaskHub — {next}"));
+                tray.set_tooltip(format!("Kairos — {next}"));
             }
         }
     }
 }
 
-pub fn poll_app(s: &mut TaskHub, _t: f64, tx: &mut Tx) -> bool {
+pub fn poll_app(s: &mut Kairos, _t: f64, tx: &mut Tx) -> bool {
     let now = now_unix();
     let off = local_offset();
     let tray_dirty = s.fx.tray_dirty;
@@ -317,7 +317,7 @@ pub fn poll_app(s: &mut TaskHub, _t: f64, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::alert::tick;
-    use crate::state::TaskHub;
+    use crate::state::Kairos;
     use crate::store::Store;
     use rune::{Env, Runtime};
     use std::path::PathBuf;
@@ -325,7 +325,7 @@ mod tests {
 
     const T: i64 = 1_700_000_000;
 
-    fn hub_with(style: AlertStyle) -> TaskHub {
+    fn hub_with(style: AlertStyle) -> Kairos {
         let mut store = Store::default_with_presets(T);
         store.rules = vec![AlertRule {
             id: 1,
@@ -343,13 +343,13 @@ mod tests {
             created_at: T - 100,
             next_fire_at: Some(T),
         }];
-        let mut s = TaskHub::new(store, PathBuf::from("unused.json"));
+        let mut s = Kairos::new(store, PathBuf::from("unused.json"));
         tick(&mut s, T, UtcOffset::UTC);
         assert!(s.foreground.is_some(), "alert should be foreground");
         s
     }
 
-    fn tap(rt: &mut Runtime<TaskHub>, key: &str) {
+    fn tap(rt: &mut Runtime<Kairos>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("key {key} not found"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -412,14 +412,14 @@ mod tests {
     #[test]
     fn persist_keeps_dirty_on_failure() {
         // store_path pointing at an existing directory: save must fail.
-        let dir = std::env::temp_dir().join(format!("taskhub-persist-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kairos-persist-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = TaskHub::new(Store::default_with_presets(1_700_000_000), dir.clone());
+        let mut s = Kairos::new(Store::default_with_presets(1_700_000_000), dir.clone());
         s.dirty = true;
         assert!(!persist(&mut s), "save to a directory path fails");
         assert!(s.dirty, "dirty stays set for retry");
         let file = dir.join("store.json");
-        let mut s2 = TaskHub::new(Store::default_with_presets(1_700_000_000), file);
+        let mut s2 = Kairos::new(Store::default_with_presets(1_700_000_000), file);
         s2.dirty = true;
         assert!(persist(&mut s2));
         assert!(!s2.dirty);

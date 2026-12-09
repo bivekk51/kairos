@@ -4,7 +4,7 @@
 
 use crate::alert::tick;
 use crate::model::*;
-use crate::state::TaskHub;
+use crate::state::Kairos;
 use rune::{El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
 
@@ -127,7 +127,7 @@ fn parse_hm(s: &str) -> Option<(u8, u8)> {
           m.trim().parse::<u8>().ok().filter(|v| *v < 60)?))
 }
 
-fn build_rule(s: &TaskHub, d: &Draft, now: i64, off: time::UtcOffset) -> Result<AlertRule, String> {
+fn build_rule(s: &Kairos, d: &Draft, now: i64, off: time::UtcOffset) -> Result<AlertRule, String> {
     let title = {
         let t = d.title.text.trim();
         if t.is_empty() {
@@ -232,7 +232,7 @@ fn build_rule(s: &TaskHub, d: &Draft, now: i64, off: time::UtcOffset) -> Result<
     Ok(rule)
 }
 
-pub fn save_draft(s: &mut TaskHub) -> bool {
+pub fn save_draft(s: &mut Kairos) -> bool {
     let Some(d) = s.draft.take() else { return false };
     let now = now_unix();
     let off = local_offset();
@@ -261,7 +261,7 @@ pub fn save_draft(s: &mut TaskHub) -> bool {
     }
 }
 
-pub fn delete_draft(s: &mut TaskHub) {
+pub fn delete_draft(s: &mut Kairos) {
     if let Some(d) = s.draft.take() {
         if let Some(id) = d.editing {
             s.store.rules.retain(|r| r.id != id);
@@ -270,7 +270,7 @@ pub fn delete_draft(s: &mut TaskHub) {
     }
 }
 
-fn pick_kind(s: &mut TaskHub, i: usize) {
+fn pick_kind(s: &mut Kairos, i: usize) {
     let k = [Kind::Reminder, Kind::Task, Kind::Ritual][i];
     if let Some(d) = &mut s.draft {
         d.kind = k;
@@ -288,20 +288,20 @@ fn pick_kind(s: &mut TaskHub, i: usize) {
     }
 }
 
-fn pick_style(s: &mut TaskHub, i: usize) {
+fn pick_style(s: &mut Kairos, i: usize) {
     if let Some(d) = &mut s.draft {
         d.style_idx = i;
     }
 }
 
-fn pick_trigger(s: &mut TaskHub, i: usize) {
+fn pick_trigger(s: &mut Kairos, i: usize) {
     let m = [TriggerMode::At, TriggerMode::After, TriggerMode::Daily, TriggerMode::Weekly][i];
     if let Some(d) = &mut s.draft {
         d.mode = m;
     }
 }
 
-fn toggle_done(s: &mut TaskHub) {
+fn toggle_done(s: &mut Kairos) {
     if let Some(d) = &mut s.draft {
         if d.style_idx != 0 {
             d.act_done = !d.act_done;
@@ -309,7 +309,7 @@ fn toggle_done(s: &mut TaskHub) {
     }
 }
 
-fn toggle_dismiss(s: &mut TaskHub) {
+fn toggle_dismiss(s: &mut Kairos) {
     if let Some(d) = &mut s.draft {
         if d.style_idx != 0 && d.style_idx != 3 {
             d.act_dismiss = !d.act_dismiss;
@@ -344,7 +344,7 @@ fn draft_summary(d: &Draft) -> String {
 
 /// Fire the currently-selected surface with the draft's content (occ 0 =
 /// preview: never touches rules, timers, or history).
-fn preview_draft(s: &mut TaskHub) {
+fn preview_draft(s: &mut Kairos) {
     if s.foreground.is_some() {
         return;
     }
@@ -458,7 +458,7 @@ fn surface_card(i: usize, selected: bool, k: &Kit) -> El {
         .role("radio")
         .label(SURFACE_NAMES[i])
         .checked(selected)
-        .on_press(move |s: &mut TaskHub| pick_style(s, i))
+        .on_press(move |s: &mut Kairos| pick_style(s, i))
         .child(el().w(44.0).h(32.0).shrink().center().child(surface_diagram(i, k)))
         .child(col().gap(1.0).grow(1.0).min_w(0.0)
             .child(text(SURFACE_NAMES[i]).font(TextStyle::new(13.0, 600.0)).color(k.c.text_base))
@@ -498,7 +498,7 @@ fn word(text_: &str, k: &Kit) -> El {
     text(text_.to_string()).font(TextStyle::new(13.0, 500.0)).color(k.c.text_muted)
 }
 
-pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
+pub fn editor_view(s: &Kairos, k: &Kit) -> El {
     let d = s.draft.as_ref().expect("editor_view with draft");
     let is_os = d.style_idx == 0;
     let is_blocking = d.style_idx == 3;
@@ -511,7 +511,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             .child(text(draft_summary(d)).font(k.ty.caption()).color(k.c.text_muted)))
         .child(Button::new("×")
             .variant(ButtonVariant::Ghost)
-            .on_press(|s: &mut TaskHub| s.draft = None)
+            .on_press(|s: &mut Kairos| s.draft = None)
             .build(k)
             .key("cancel-draft"));
 
@@ -530,13 +530,13 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
         form_row("row-title", "Title",
             TextInput::new(&d.title)
                 .placeholder("e.g. Drink water".to_string())
-                .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").title)
+                .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").title)
                 .build(k)
                 .key("field-title"), k),
         form_row("row-note", "Note",
             TextInput::new(&d.body)
                 .placeholder("Optional note…".to_string())
-                .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").body)
+                .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").body)
                 .build(k)
                 .key("field-body"), k),
     ], k));
@@ -552,7 +552,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             .child(field_label("Kind", k))
             .child(SegmentedControl::new(&["Reminder", "Task", "Ritual"], Some(kind_idx))
                 .width(Some(260.0))
-                .on_pick(|s: &mut TaskHub, i, _tx| pick_kind(s, i))
+                .on_pick(|s: &mut Kairos, i, _tx| pick_kind(s, i))
                 .build(k)
                 .key("kinds")),
         col().key("surface-cards").px(12.0).gap(8.0)
@@ -565,7 +565,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
                     .font(k.ty.caption()).color(k.c.text_muted))
                 .child(Button::new("Preview")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(|s: &mut TaskHub| preview_draft(s))
+                    .on_press(|s: &mut Kairos| preview_draft(s))
                     .build(k)
                     .key("preview-surface"))),
     ];
@@ -574,7 +574,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             row().gap(8.0).center_y()
                 .child(TextInput::new(&d.break_secs)
                     .placeholder("20".to_string())
-                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_secs)
+                    .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").break_secs)
                     .build(k)
                     .w(90.0)
                     .key("field-break-secs"))
@@ -583,7 +583,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             surface_rows.push(form_row("row-break-text", "Instruction",
                 TextInput::new(&d.break_text)
                     .placeholder("Look away…".to_string())
-                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_text)
+                    .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").break_text)
                     .build(k)
                     .key("field-break-text"), k));
         }
@@ -604,14 +604,14 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             .child(field_label("Trigger", k))
             .child(SegmentedControl::new(&["Today", "After", "Daily", "Weekly"], Some(trig_idx))
                 .width(Some(280.0))
-                .on_pick(|s: &mut TaskHub, i, _tx| pick_trigger(s, i))
+                .on_pick(|s: &mut Kairos, i, _tx| pick_trigger(s, i))
                 .build(k)
                 .key("triggers")));
     }
     let time_input = |k: &Kit, d: &Draft, w: f32| {
         TextInput::new(&d.time_hm)
             .placeholder("09:00".to_string())
-            .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").time_hm)
+            .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").time_hm)
             .build(k)
             .w(w)
             .key("field-time")
@@ -619,7 +619,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
     let amount_input = |k: &Kit, d: &Draft, w: f32| {
         TextInput::new(&d.amount)
             .placeholder("20".to_string())
-            .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").amount)
+            .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").amount)
             .build(k)
             .w(w)
             .key("field-amount")
@@ -646,7 +646,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
                     .fill(k.c.layer_02).border(1.0, k.c.border_weak).center()
                     .role("button").label(glyph.to_string()).focusable(true)
                     .hover(k.c.hover).press_scale(0.95)
-                    .on_press(move |s: &mut TaskHub| {
+                    .on_press(move |s: &mut Kairos| {
                         if let Some(d) = &mut s.draft {
                             d.weekday = if prev { (d.weekday + 6) % 7 } else { (d.weekday + 1) % 7 };
                         }
@@ -674,12 +674,12 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
     let snooze_ctrl = row().key("snooze-ctrl").gap(8.0).center_y()
         .child(TextInput::new(&d.snooze)
             .placeholder("10".to_string())
-            .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").snooze)
+            .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").snooze)
             .build(k)
             .w(64.0)
             .key("field-snooze"))
         .child(text("min").font(k.ty.caption()).color(k.c.text_muted))
-        .child(crate::ui::switch_el("act-snooze", d.act_snooze && !is_os, k, |s: &mut TaskHub| {
+        .child(crate::ui::switch_el("act-snooze", d.act_snooze && !is_os, k, |s: &mut Kairos| {
             if let Some(d) = &mut s.draft { if d.style_idx != 0 { d.act_snooze = !d.act_snooze; } }
         }));
     alert_rows.push(crate::ui::setting_row("act-snooze-row", "Snooze",
@@ -700,7 +700,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             row().gap(8.0).center_y()
                 .child(TextInput::new(&d.escalate)
                     .placeholder("Blank = never".to_string())
-                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").escalate)
+                    .on_edit(|s: &mut Kairos| &mut s.draft.as_mut().expect("draft").escalate)
                     .build(k)
                     .w(110.0)
                     .key("field-escalate"))
@@ -718,20 +718,20 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
     if d.editing.is_some() {
         buttons = buttons.child(Button::new("Delete")
             .variant(ButtonVariant::Danger)
-            .on_press(|s: &mut TaskHub| delete_draft(s))
+            .on_press(|s: &mut Kairos| delete_draft(s))
             .build(k)
             .key("delete-rule"));
     }
     buttons = buttons.child(el().grow(1.0));
     buttons = buttons.child(Button::new("Discard")
         .variant(ButtonVariant::Ghost)
-        .on_press(|s: &mut TaskHub| s.draft = None)
+        .on_press(|s: &mut Kairos| s.draft = None)
         .build(k)
         .key("cancel-draft-btn"));
     buttons = buttons.child(Button::new("Save")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
-        .on_press(|s: &mut TaskHub| {
+        .on_press(|s: &mut Kairos| {
             save_draft(s);
         })
         .build(k)
