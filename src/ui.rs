@@ -111,6 +111,23 @@ fn kind_icon(kind: Kind) -> &'static Icon {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutMode {
+    Wide,
+    Medium,
+    Narrow,
+}
+
+fn layout_mode(width: f32) -> LayoutMode {
+    if width >= 1120.0 {
+        LayoutMode::Wide
+    } else if width >= 720.0 {
+        LayoutMode::Medium
+    } else {
+        LayoutMode::Narrow
+    }
+}
+
 pub fn trigger_summary(r: &AlertRule, now: i64, off: time::UtcOffset) -> String {
     match r.trigger {
         Trigger::At(t) => {
@@ -233,7 +250,7 @@ fn nav_row(key: &str, label: &str, icon: &'static Icon, selected: bool, badge: O
     r
 }
 
-fn sidebar(s: &Kairos, k: &Kit, now: i64) -> El {
+fn sidebar_full(s: &Kairos, k: &Kit, now: i64) -> El {
     let enabled = s.store.rules.iter().filter(|r| r.enabled).count();
     let (time_label, title_label, frac) = next_up_card_data(s, now);
     let hist_badge = if s.store.history.is_empty() {
@@ -267,6 +284,82 @@ fn sidebar(s: &Kairos, k: &Kit, now: i64) -> El {
                 .child(el().w(168.0 * frac).h(4.0).radius(2.0).fill(k.c.bg_accent)))
             .child(text(format!("{enabled} active · {} rules", s.store.rules.len()))
                 .font(k.ty.caption()).color(k.c.text_muted)))
+}
+
+
+fn rail(s: &Kairos, k: &Kit) -> El {
+    let nav_btn = |key: &str, icon: &'static Icon, selected: bool, tab: Tab, k: &Kit| {
+        el().key(key.to_string())
+            .size(36.0, 36.0)
+            .radius(k.radius.md)
+            .fill(if selected { k.c.layer_02 } else { Color::TRANSPARENT })
+            .hover(k.c.hover)
+            .press_scale(0.95)
+            .focusable(true)
+            .role("tab")
+            .checked(selected)
+            .center()
+            .on_press(move |s: &mut Kairos| s.tab = tab)
+            .child(icon_el(icon, 18.0, if selected { k.c.text_base } else { k.c.text_muted }))
+    };
+    col().key("rail").w(60.0).h_full().padding(8.0).gap(6.0).fill(k.c.bg_deep)
+        .child(el().size(32.0, 32.0).radius(k.radius.md).fill(k.c.bg_accent).center()
+            .child(icon_el(&RING_GAP, 18.0, k.c.text_contrast)))
+        .child(el().h(12.0))
+        .child(nav_btn("tab-rules", &LIST, s.tab == Tab::Rules, Tab::Rules, k))
+        .child(nav_btn("tab-history", &HISTORY, s.tab == Tab::History, Tab::History, k))
+        .child(nav_btn("tab-settings", &SLIDERS, s.tab == Tab::Settings, Tab::Settings, k))
+        .child(el().grow(1.0))
+        .child(el().size(36.0, 36.0).center()
+            .child(icon_el(&BELL, 16.0, k.c.text_faint)))
+}
+
+fn topbar(s: &Kairos, k: &Kit, now: i64, width: f32) -> El {
+    let (next_time, next_title, _) = next_up_card_data(s, now);
+    let pill = |key: &str, label: &str, icon: &'static Icon, selected: bool, tab: Tab, k: &Kit| {
+        let mut r = row().key(key.to_string())
+            .h(32.0)
+            .px(10.0)
+            .gap(6.0)
+            .center_y()
+            .radius(k.radius.md)
+            .fill(if selected { k.c.layer_02 } else { Color::TRANSPARENT })
+            .hover(k.c.hover)
+            .press_scale(0.98)
+            .focusable(true)
+            .role("tab")
+            .label(label.to_string())
+            .checked(selected)
+            .on_press(move |s: &mut Kairos| s.tab = tab)
+            .child(icon_el(icon, 15.0, if selected { k.c.text_base } else { k.c.text_muted }));
+        if width >= 520.0 {
+            r = r.child(text(label.to_string()).font(k.ty.ui)
+                .color(if selected { k.c.text_base } else { k.c.text_muted }));
+        }
+        r
+    };
+    let mut bar = row().key("topbar").w_full().h(52.0).px(12.0).gap(8.0).center_y()
+        .fill(k.c.bg_deep)
+        .child(el().size(28.0, 28.0).radius(k.radius.md).fill(k.c.bg_accent).center()
+            .child(icon_el(&RING_GAP, 16.0, k.c.text_contrast)))
+        .child(text("Kairos").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(el().w(8.0))
+        .child(pill("tab-rules", "Rules", &LIST, s.tab == Tab::Rules, Tab::Rules, k))
+        .child(pill("tab-history", "History", &HISTORY, s.tab == Tab::History, Tab::History, k))
+        .child(pill("tab-settings", "Settings", &SLIDERS, s.tab == Tab::Settings, Tab::Settings, k))
+        .child(el().grow(1.0));
+    if width >= 640.0 {
+        bar = bar.child(text(format!("{next_time} · {next_title}"))
+            .font(k.ty.caption()).color(k.c.text_muted).truncate().w(180.0));
+    }
+    bar.child(Button::new("+ New")
+        .variant(ButtonVariant::Submit)
+        .on_press(|s: &mut Kairos| {
+            s.tab = Tab::Rules;
+            s.draft = Some(Draft::new(Kind::Reminder));
+        })
+        .build(k)
+        .key("new-rule"))
 }
 
 fn rule_row(r: &AlertRule, selected: bool, k: &Kit, now: i64, off: time::UtcOffset) -> El {
@@ -341,28 +434,34 @@ fn group_label(label: &str, k: &Kit) -> El {
         .child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted))
 }
 
-fn rules_tab(s: &Kairos, k: &Kit, now: i64, off: time::UtcOffset) -> El {
+fn rules_tab(s: &Kairos, k: &Kit, now: i64, off: time::UtcOffset, mode: LayoutMode) -> El {
     let editing_id = s.draft.as_ref().and_then(|d| d.editing);
-    let mut list = col().key("list").w(292.0).gap(6.0);
-    if s.store.rules.is_empty() {
-        list = list.child(el().w_full().padding(20.0).radius(k.radius.lg).fill(k.c.layer_01)
-            .border(1.0, k.c.border_weak).center()
-            .child(col().gap(8.0).center()
-                .child(text("No rules yet").font(k.ty.ui).color(k.c.text_base))
-                .child(text("Create your first reminder, task, or ritual.")
-                    .font(k.ty.caption()).color(k.c.text_muted))));
-    }
-    for (label, want_enabled) in [("ACTIVE", true), ("PAUSED", false)] {
-        let group: Vec<&AlertRule> = s.store.rules.iter().filter(|r| r.enabled == want_enabled).collect();
-        if group.is_empty() {
-            continue;
+    let build_list = |width: Option<f32>| -> El {
+        let mut list = col().key("list").gap(6.0);
+        list = match width {
+            Some(w) => list.w(w),
+            None => list.w_full(),
+        };
+        if s.store.rules.is_empty() {
+            list = list.child(el().w_full().padding(20.0).radius(k.radius.lg).fill(k.c.layer_01)
+                .border(1.0, k.c.border_weak).center()
+                .child(col().gap(8.0).center()
+                    .child(text("No rules yet").font(k.ty.ui).color(k.c.text_base))
+                    .child(text("Create your first reminder, task, or ritual.")
+                        .font(k.ty.caption()).color(k.c.text_muted))));
         }
-        list = list.child(group_label(label, k));
-        for r in group {
-            list = list.child(rule_row(r, editing_id == Some(r.id), k, now, off));
+        for (label, want_enabled) in [("ACTIVE", true), ("PAUSED", false)] {
+            let group: Vec<&AlertRule> = s.store.rules.iter().filter(|r| r.enabled == want_enabled).collect();
+            if group.is_empty() {
+                continue;
+            }
+            list = list.child(group_label(label, k));
+            for r in group {
+                list = list.child(rule_row(r, editing_id == Some(r.id), k, now, off));
+            }
         }
-    }
-    let list_scrolled = list.scroll(ScrollSpec::default()).h_full().min_h(0.0);
+        list
+    };
 
     let right = match &s.draft {
         Some(_) => editor_view(s, k),
@@ -371,7 +470,7 @@ fn rules_tab(s: &Kairos, k: &Kit, now: i64, off: time::UtcOffset) -> El {
                 .child(el().size(48.0, 48.0).radius(24.0).fill(k.c.layer_02).center()
                     .child(icon_el(&RING_GAP, 22.0, k.c.text_muted)))
                 .child(text("Nothing selected").font(TextStyle::new(15.0, 600.0)).color(k.c.text_base))
-                .child(text("Pick a rule on the left, or create a new one.")
+                .child(text("Pick a rule above, or create a new one.")
                     .font(k.ty.ui).color(k.c.text_muted))
                 .child(Button::new("+ New rule")
                     .variant(ButtonVariant::Submit)
@@ -382,9 +481,17 @@ fn rules_tab(s: &Kairos, k: &Kit, now: i64, off: time::UtcOffset) -> El {
                     .key("new-rule-empty"))),
     };
 
-    row().key("rules").w_full().grow(1.0).min_h(0.0).gap(12.0)
-        .child(list_scrolled)
-        .child(right)
+    match mode {
+        LayoutMode::Narrow => col().key("rules").w_full().grow(1.0).min_h(0.0).gap(12.0)
+            .child(build_list(None).scroll(ScrollSpec::default()).h(176.0))
+            .child(right),
+        LayoutMode::Medium => row().key("rules").w_full().grow(1.0).min_h(0.0).gap(12.0)
+            .child(build_list(Some(264.0)).scroll(ScrollSpec::default()).h_full().min_h(0.0))
+            .child(right),
+        LayoutMode::Wide => row().key("rules").w_full().grow(1.0).min_h(0.0).gap(12.0)
+            .child(build_list(Some(292.0)).scroll(ScrollSpec::default()).h_full().min_h(0.0))
+            .child(right),
+    }
 }
 
 fn outcome_badge(outcome: Outcome, k: &Kit) -> El {
@@ -497,6 +604,8 @@ pub fn view(s: &Kairos, cx: &mut Cx<Kairos>) -> El {
     let k = kit_of(cx);
     let now = now_unix();
     let off = local_offset();
+    let (win_w, _win_h) = cx.window_size();
+    let mode = layout_mode(win_w);
 
     let enabled = s.store.rules.iter().filter(|r| r.enabled).count();
     let saved_hint = s.last_saved.is_some_and(|t| now - t >= 0 && now - t < 4);
@@ -509,11 +618,12 @@ pub fn view(s: &Kairos, cx: &mut Cx<Kairos>) -> El {
         Tab::Settings => ("Settings".to_string(), "Preferences and this app's behaviour".to_string()),
     };
 
-    let header = row().w_full().h(44.0).justify_between().center_y()
+    let mut header = row().w_full().h(44.0).justify_between().center_y()
         .child(col().gap(1.0)
             .child(text(pane_title).font(TextStyle::new(17.0, 600.0)).color(k.c.text_base))
-            .child(text(subtitle).font(k.ty.caption()).color(k.c.text_muted)))
-        .child(Button::new("+ New rule")
+            .child(text(subtitle).font(k.ty.caption()).color(k.c.text_muted)));
+    if mode != LayoutMode::Narrow {
+        header = header.child(Button::new("+ New rule")
             .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Large)
             .on_press(|s: &mut Kairos| {
@@ -522,20 +632,33 @@ pub fn view(s: &Kairos, cx: &mut Cx<Kairos>) -> El {
             })
             .build(k)
             .key("new-rule"));
+    }
 
     let body = match s.tab {
-        Tab::Rules => rules_tab(s, k, now, off),
+        Tab::Rules => rules_tab(s, k, now, off, mode),
         Tab::History => history_tab(s, k, off),
         Tab::Settings => settings_tab(s, k),
     };
 
-    let frame = row().w_full().h_full().fill(k.c.page)
-        .child(sidebar(s, k, now))
-        .child(el().w(1.0).h_full().fill(k.c.border_weak))
-        .child(col().grow(1.0).min_w(0.0).h_full().padding(16.0).gap(12.0)
-            .child(header)
+    let main_col = col().grow(1.0).min_w(0.0).h_full().padding(16.0).gap(12.0)
+        .child(header)
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
+        .child(body);
+
+    let frame = match mode {
+        LayoutMode::Wide => row().w_full().h_full().fill(k.c.page)
+            .child(sidebar_full(s, k, now))
+            .child(el().w(1.0).h_full().fill(k.c.border_weak))
+            .child(main_col),
+        LayoutMode::Medium => row().w_full().h_full().fill(k.c.page)
+            .child(rail(s, k))
+            .child(el().w(1.0).h_full().fill(k.c.border_weak))
+            .child(main_col),
+        LayoutMode::Narrow => col().w_full().h_full().fill(k.c.page)
+            .child(topbar(s, k, now, win_w))
             .child(el().w_full().h(1.0).fill(k.c.border_weak))
-            .child(body));
+            .child(main_col),
+    };
 
     rune_kit::root(frame, [])
 }

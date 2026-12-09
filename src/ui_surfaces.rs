@@ -103,7 +103,7 @@ fn break_view(fg: &crate::alert::ActiveAlert, k: &Kit) -> El {
 
 fn modal_view(fg: &crate::alert::ActiveAlert, k: &Kit, closable: bool) -> El {
     let occ = fg.occ;
-    let mut card = col().key("alert-card").w(420.0).gap(12.0).padding(24.0)
+    let mut card = col().key("alert-card").w_full().max_w(420.0).gap(12.0).padding(24.0)
         .radius(k.radius.xl)
         .fill(k.c.layer_02)
         .border(1.0, k.c.border_weak)
@@ -145,7 +145,7 @@ fn modal_view(fg: &crate::alert::ActiveAlert, k: &Kit, closable: bool) -> El {
     }
     card = card.child(buttons);
 
-    let backdrop = col().w_full().h_full().center()
+    let backdrop = col().w_full().h_full().center().padding(16.0)
         .fill(k.c.scrim)
         .child(card);
     if closable {

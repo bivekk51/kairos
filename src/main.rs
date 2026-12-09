@@ -292,7 +292,7 @@ fn main() {
             ("break", scene_break),
             ("toast", scene_toast),
         ],
-        min_size: Some((840.0, 560.0)),
+        min_size: Some((400.0, 480.0)),
         ..rune::AppSpec::new("Kairos", (920.0, 620.0), init_state, ui::view)
     };
     let mut app = rune::App::new(spec)
