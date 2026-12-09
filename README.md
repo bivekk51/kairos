@@ -80,6 +80,6 @@ cargo build --release                        # release (headless --snap is debug
 ./target/debug/taskhub --window taskhub-toast --snap /tmp/toast.png --scene toast
 ```
 
-Design docs live in [`docs/superpowers/specs/`](docs/superpowers/specs/) (original design, UI v2 kit redesign); the implementation plan is in [`docs/superpowers/plans/`](docs/superpowers/plans/). Screenshots in this README are headless renders of the real app (`--snap`, scale 2).
+Screenshots in this README are headless renders of the real app (`--snap`, scale 2).
 
 MIT · Built on [Rune](https://github.com/anomalyco/rune) (MIT, © Anomaly).
