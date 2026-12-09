@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod model;
+mod store;
 
 use rune::tok::{self, type_};
 use rune::{AppSpec, Cx, El, col, text};
