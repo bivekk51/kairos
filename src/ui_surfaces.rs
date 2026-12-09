@@ -118,7 +118,7 @@ fn modal_view(fg: &crate::alert::ActiveAlert, t: Theme, closable: bool) -> El {
         .radius(radius::LG)
         .fill(t.card);
     let mut header = row().w_full().justify_between().center_y()
-        .child(text(fg.title.clone()).font(type_::TITLE).color(t.text).grow(1.0));
+        .child(text(fg.title.clone()).font(TextStyle::new(16.0, 600.0)).color(t.text).grow(1.0));
     if closable {
         header = header.child(text("×").key("alert-close").font(type_::TITLE)
             .color(t.text_secondary)
@@ -169,9 +169,11 @@ pub fn toast_view(s: &ToastState, _cx: &mut Cx<ToastState>) -> El {
             });
         }
     };
-    let mut card = col().key("toast-card").w_full().gap(6.0).padding(12.0)
-        .radius(radius::MD)
+    let mut card = col().key("toast-card").w_full().gap(6.0).padding(14.0)
+        .radius(radius::LG)
         .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(8.0, 24.0, t.shadow_soft)
         .child(text(s.title.clone()).font(type_::BODY).color(t.text));
     if !s.body.is_empty() {
         card = card.child(text(s.body.clone()).font(type_::LABEL).color(t.text_secondary));

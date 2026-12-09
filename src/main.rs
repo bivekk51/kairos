@@ -22,7 +22,16 @@ use ui_editor::Draft;
 
 fn init_state() -> TaskHub {
     let path = store::app_data_file();
-    TaskHub::new(Store::load(&path), path)
+    let mut s = TaskHub::new(Store::load(&path), path);
+    // Open with the first active rule selected so the editor pane is alive
+    // on first paint instead of an empty placeholder.
+    if let Some(r) = s.store.rules.iter().find(|r| r.enabled)
+        .or_else(|| s.store.rules.first()).cloned()
+    {
+        let off = model::local_offset();
+        s.draft = Some(Draft::from_rule(&r, off));
+    }
+    s
 }
 
 fn scene_editor(s: &mut TaskHub) {
@@ -278,7 +287,8 @@ fn main() {
             ("break", scene_break),
             ("toast", scene_toast),
         ],
-        ..rune::AppSpec::new("TaskHub", (760.0, 540.0), init_state, ui::view)
+        min_size: Some((840.0, 560.0)),
+        ..rune::AppSpec::new("TaskHub", (920.0, 620.0), init_state, ui::view)
     };
     let mut app = rune::App::new(spec)
         .keep_running()

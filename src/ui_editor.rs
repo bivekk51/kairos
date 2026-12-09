@@ -5,8 +5,8 @@
 use crate::alert::tick;
 use crate::model::*;
 use crate::state::TaskHub;
-use rune::tok::{self, Theme, radius, type_};
-use rune::{El, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune::tok::{self, Theme, motion, radius, type_};
+use rune::{El, ScrollSpec, TextEdit, TextStyle, col, el, row, text, text_input};
 
 pub const STYLE_LABELS: [&str; 5] = ["OS notif", "Popup", "Modal", "Blocking", "Break"];
 pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -270,235 +270,322 @@ pub fn delete_draft(s: &mut TaskHub) {
     }
 }
 
-fn seg<F: Fn(&mut TaskHub) + 'static>(key: &str, label: &str, selected: bool, t: Theme, f: F) -> El {
-    el().key(key.to_string())
-        .role("segment")
-        .label(label)
-        .checked(selected)
-        .focusable(true)
-        .px(10.0)
-        .py(5.0)
-        .center()
-        .radius(radius::SM)
-        .fill(if selected { tok::accent(0, true) } else { t.control_track })
-        .hover(t.hover)
-        .on_press(f)
-        .child(text(label.to_string())
-            .font(type_::LABEL)
-            .color(if selected { t.knob } else { t.text_secondary }))
+fn pick_kind(s: &mut TaskHub, i: usize) {
+    let k = [Kind::Reminder, Kind::Task, Kind::Ritual][i];
+    if let Some(d) = &mut s.draft {
+        d.kind = k;
+        if k == Kind::Ritual {
+            d.mode = TriggerMode::Every;
+            if d.style_idx == 1 {
+                d.style_idx = 4;
+            }
+            if d.amount.text.trim() == "30" {
+                d.amount = TextEdit::new("20");
+            }
+        } else if d.mode == TriggerMode::Every {
+            d.mode = TriggerMode::At;
+        }
+    }
 }
 
-fn field(key: &str, label: &str, edit: &TextEdit, t: Theme, width: f32) -> El {
-    col().w(width).gap(4.0)
-        .child(text(label.to_string()).font(type_::LABEL).color(t.text_secondary))
+fn pick_style(s: &mut TaskHub, i: usize) {
+    if let Some(d) = &mut s.draft {
+        d.style_idx = i;
+    }
+}
+
+fn pick_trigger(s: &mut TaskHub, i: usize) {
+    let m = [TriggerMode::At, TriggerMode::After, TriggerMode::Daily, TriggerMode::Weekly][i];
+    if let Some(d) = &mut s.draft {
+        d.mode = m;
+    }
+}
+
+/// Sliding-indicator segmented control (Rune settings recipe).
+pub(crate) fn seg_bar(
+    key: &str,
+    options: &[(&str, &str)],
+    idx: usize,
+    seg_w: f32,
+    t: Theme,
+    pick: fn(&mut TaskHub, usize),
+) -> El {
+    let (h, pad) = (28.0, 2.0);
+    let total_w = seg_w * options.len() as f32 + pad * 2.0;
+    let mut segs = row().key("segments");
+    for (i, (k, label)) in options.iter().enumerate() {
+        let selected = i == idx;
+        segs = segs.child(
+            el().key(k.to_string())
+                .role("segment")
+                .label(label.to_string())
+                .checked(selected)
+                .focusable(true)
+                .size(seg_w, h - 2.0 * pad)
+                .center()
+                .radius(radius::SM)
+                .hover(if selected { rune::Color::TRANSPARENT } else { t.hover })
+                .on_press(move |s: &mut TaskHub| pick(s, i))
+                .child(text(label.to_string())
+                    .key("label")
+                    .font(type_::LABEL)
+                    .color(if selected { t.text } else { t.text_secondary })
+                    .a11y_hidden()),
+        );
+    }
+    el().key(key.to_string())
+        .role("segmented")
+        .size(total_w, h)
+        .padding(pad)
+        .radius(radius::MD)
+        .fill(t.control_track)
+        .motion(motion::SNAPPY)
+        .child(
+            el().key("indicator")
+                .size(seg_w, h - 2.0 * pad)
+                .absolute(pad + idx as f32 * seg_w, pad)
+                .radius(radius::SM)
+                .fill(t.indicator)
+                .shadow(1.0, 2.0, t.shadow)
+                .lead(motion::LEAD, motion::DEFAULT)
+                .a11y_hidden(),
+        )
+        .child(segs)
+}
+
+fn field_row(key: &str, label: &str, edit: &TextEdit, t: Theme) -> El {
+    row().key(format!("{key}-row")).h(36.0).gap(12.0).center_y()
+        .child(text(label.to_string()).w(104.0).font(type_::LABEL).color(t.text_secondary))
         .child(el().key(key.to_string())
+            .grow(1.0)
+            .h(30.0)
+            .center_y()
             .fill(t.control_track)
             .radius(radius::SM)
+            .border(1.0, t.separator)
             .px(10.0)
-            .py(6.0)
             .child(text_input(edit, type_::BODY).grow(1.0)))
+}
+
+fn labeled_control(label: &str, control: El, t: Theme) -> El {
+    col().gap(6.0)
+        .child(text(label.to_string()).font(type_::LABEL).color(t.text_secondary))
+        .child(control)
 }
 
 pub fn editor_view(s: &TaskHub, t: Theme) -> El {
     let d = s.draft.as_ref().expect("editor_view with draft");
-    let now = now_unix();
-    let _ = now;
-    let mut body = col().key("editor").w_full().gap(10.0).padding(14.0)
-        .radius(radius::MD)
-        .fill(t.card)
-        .scroll(ScrollSpec::default()).grow(1.0).min_h(0.0).clip_rounded(radius::MD)
+    let kind_name = match d.kind {
+        Kind::Reminder => "Reminder",
+        Kind::Task => "Task",
+        Kind::Ritual => "Ritual",
+    };
+    let mode_name = match d.mode {
+        TriggerMode::At => "Today",
+        TriggerMode::After => "After",
+        TriggerMode::Every => "Every",
+        TriggerMode::Daily => "Daily",
+        TriggerMode::Weekly => "Weekly",
+    };
+
+    let mut body = col().key("editor").w_full().gap(14.0)
         .child(row().w_full().justify_between().center_y()
-            .child(text(if d.editing.is_some() { "Edit rule" } else { "New rule" })
-                .font(type_::TITLE).color(t.text))
-            .child(text("×")
-                .key("cancel-draft")
-                .font(type_::TITLE)
-                .color(t.text_secondary)
-                .on_press(|s: &mut TaskHub| s.draft = None)));
+            .child(col().gap(1.0)
+                .child(text(if d.editing.is_some() { "Edit rule" } else { "New rule" })
+                    .font(TextStyle::new(16.0, 600.0)).color(t.text))
+                .child(text(format!("{kind_name} · {} · {mode_name}",
+                    STYLE_LABELS[d.style_idx.min(4)]))
+                    .font(type_::LABEL).color(t.text_secondary)))
+            .child(el().key("cancel-draft").role("button").label("Close editor")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .center()
+                .radius(radius::SM)
+                .fill(t.control_track)
+                .hover(t.hover)
+                .on_press(|s: &mut TaskHub| s.draft = None)
+                .child(text("×").font(type_::TITLE).color(t.text_secondary))));
 
     if let Some(e) = &d.error {
-        body = body.child(text(e.clone()).key("draft-error").font(type_::LABEL)
-            .color(rune::Color { r: 0.95, g: 0.45, b: 0.4, a: 1.0 }));
+        body = body.child(row().key("draft-error").w_full().px(12.0).py(9.0).radius(radius::SM)
+            .fill(rune::Color { r: 0.95, g: 0.35, b: 0.3, a: 0.14 })
+            .child(text(e.clone()).font(type_::LABEL)
+                .color(rune::Color { r: 0.98, g: 0.55, b: 0.5, a: 1.0 })));
     }
 
-    body = body.child(field("field-title", "Title", &d.title, t, 340.0));
-    body = body.child(field("field-body", "Note (optional)", &d.body, t, 340.0));
+    // CONTENT
+    body = body.child(crate::ui::section("sec-content", "CONTENT", vec![
+        field_row("field-title", "Title", &d.title, t),
+        field_row("field-body", "Note", &d.body, t),
+    ], t));
 
-    // Kind segmented.
-    let kinds: [(Kind, &str, &str); 3] = [
-        (Kind::Reminder, "kind-reminder", "Reminder"),
-        (Kind::Task, "kind-task", "Task"),
-        (Kind::Ritual, "kind-ritual", "Ritual"),
+    // KIND & SURFACE
+    let kind_opts: [(&str, &str); 3] = [
+        ("kind-reminder", "Reminder"),
+        ("kind-task", "Task"),
+        ("kind-ritual", "Ritual"),
     ];
-    let mut kind_row = row().key("kinds").gap(6.0);
-    for (k, key, label) in kinds {
-        let cur = d.kind;
-        kind_row = kind_row.child(seg(key, label, cur == k, t, move |s: &mut TaskHub| {
-            if let Some(d) = &mut s.draft {
-                d.kind = k;
-                if k == Kind::Ritual {
-                    d.mode = TriggerMode::Every;
-                    if d.style_idx == 1 {
-                        d.style_idx = 4;
-                    }
-                    if d.amount.text.trim() == "30" {
-                        d.amount = TextEdit::new("20");
-                    }
-                } else if d.mode == TriggerMode::Every {
-                    d.mode = TriggerMode::At;
-                }
-            }
-        }));
-    }
-    body = body.child(col().gap(4.0)
-        .child(text("Kind").font(type_::LABEL).color(t.text_secondary))
-        .child(kind_row));
+    let kind_idx = match d.kind {
+        Kind::Reminder => 0,
+        Kind::Task => 1,
+        Kind::Ritual => 2,
+    };
+    let style_opts: [(&str, &str); 5] = [
+        ("style-0", "OS notif"),
+        ("style-1", "Popup"),
+        ("style-2", "Modal"),
+        ("style-3", "Blocking"),
+        ("style-4", "Break"),
+    ];
+    body = body.child(crate::ui::section("sec-kind", "KIND & ALERT SURFACE", vec![
+        labeled_control("Kind", seg_bar("kinds", &kind_opts, kind_idx, 84.0, t, pick_kind), t),
+        labeled_control("Alert surface", seg_bar("styles", &style_opts, d.style_idx.min(4), 62.0, t, pick_style), t),
+    ], t));
 
-    // Style segmented.
-    let mut style_row = row().key("styles").gap(6.0);
-    for (i, label) in STYLE_LABELS.iter().enumerate() {
-        let key = format!("style-{i}");
-        style_row = style_row.child(seg(&key, label, d.style_idx == i, t, move |s: &mut TaskHub| {
-            if let Some(d) = &mut s.draft {
-                d.style_idx = i;
-            }
-        }));
-    }
-    body = body.child(col().gap(4.0)
-        .child(text("Alert surface").font(type_::LABEL).color(t.text_secondary))
-        .child(style_row));
-
-    // Trigger controls, morphing by mode.
-    let mut trig = row().key("trigger-fields").gap(8.0).center_y();
-    match d.mode {
-        TriggerMode::At => {
-            trig = trig.child(text("Today at").key("trig-word").font(type_::BODY).color(t.text_secondary))
-                .child(field("field-time", "Time", &d.time_hm, t, 90.0));
-        }
-        TriggerMode::After => {
-            trig = trig.child(text("In").key("trig-word").font(type_::BODY).color(t.text_secondary))
-                .child(field("field-amount", "Minutes", &d.amount, t, 90.0));
-        }
-        TriggerMode::Every => {
-            trig = trig.child(text("Every").key("trig-word").font(type_::BODY).color(t.text_secondary))
-                .child(field("field-amount", "Minutes", &d.amount, t, 90.0))
-                .child(text("minutes").key("trig-unit").font(type_::BODY).color(t.text_secondary));
-        }
-        TriggerMode::Daily => {
-            trig = trig.child(text("Daily at").key("trig-word").font(type_::BODY).color(t.text_secondary))
-                .child(field("field-time", "Time", &d.time_hm, t, 90.0));
-        }
-        TriggerMode::Weekly => {
-            let wd = d.weekday as usize % 7;
-            trig = trig.child(text("Weekly").key("trig-word").font(type_::BODY).color(t.text_secondary))
-                .child(text("‹").key("weekday-prev").font(type_::TITLE).color(t.text)
-                    .on_press(|s: &mut TaskHub| {
-                        if let Some(d) = &mut s.draft {
-                            d.weekday = (d.weekday + 6) % 7;
-                        }
-                    }))
-                .child(text(WEEKDAYS[wd]).key("weekday-label").font(type_::BODY).color(t.text))
-                .child(text("›").key("weekday-next").font(type_::TITLE).color(t.text)
-                    .on_press(|s: &mut TaskHub| {
-                        if let Some(d) = &mut s.draft {
-                            d.weekday = (d.weekday + 1) % 7;
-                        }
-                    }))
-                .child(field("field-time", "Time", &d.time_hm, t, 90.0));
-        }
-    }
-    body = body.child(col().gap(4.0)
-        .child(text("When").font(type_::LABEL).color(t.text_secondary))
-        .child(trig));
-
-    // Trigger-mode segmented for non-Rituals.
+    // WHEN
+    let mut when_rows: Vec<El> = Vec::new();
     if d.kind != Kind::Ritual {
-        let modes: [(TriggerMode, &str, &str); 4] = [
-            (TriggerMode::At, "trig-at", "Today"),
-            (TriggerMode::After, "trig-after", "After"),
-            (TriggerMode::Daily, "trig-daily", "Daily"),
-            (TriggerMode::Weekly, "trig-weekly", "Weekly"),
+        let trig_opts: [(&str, &str); 4] = [
+            ("trig-at", "Today"),
+            ("trig-after", "After"),
+            ("trig-daily", "Daily"),
+            ("trig-weekly", "Weekly"),
         ];
-        let mut mrow = row().key("triggers").gap(6.0);
-        for (m, key, label) in modes {
-            let cur = d.mode;
-            mrow = mrow.child(seg(key, label, cur == m, t, move |s: &mut TaskHub| {
-                if let Some(d) = &mut s.draft {
-                    d.mode = m;
-                }
-            }));
-        }
-        body = body.child(mrow);
+        let trig_idx = match d.mode {
+            TriggerMode::At => 0,
+            TriggerMode::After => 1,
+            TriggerMode::Daily => 2,
+            TriggerMode::Weekly => 3,
+            TriggerMode::Every => 0,
+        };
+        when_rows.push(labeled_control("Trigger",
+            seg_bar("triggers", &trig_opts, trig_idx, 66.0, t, pick_trigger), t));
     }
+    let when_row = match d.mode {
+        TriggerMode::At => row().key("when-fields").h(36.0).gap(10.0).center_y()
+            .child(text("Today at").w(104.0).font(type_::LABEL).color(t.text_secondary))
+            .child(el().key("field-time").w(120.0).h(30.0).center_y()
+                .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(10.0)
+                .child(text_input(&d.time_hm, type_::BODY).grow(1.0))),
+        TriggerMode::After => row().key("when-fields").h(36.0).gap(10.0).center_y()
+            .child(text("In").w(104.0).font(type_::LABEL).color(t.text_secondary))
+            .child(el().key("field-amount").w(120.0).h(30.0).center_y()
+                .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(10.0)
+                .child(text_input(&d.amount, type_::BODY).grow(1.0)))
+            .child(text("minutes").font(type_::LABEL).color(t.text_secondary)),
+        TriggerMode::Every => row().key("when-fields").h(36.0).gap(10.0).center_y()
+            .child(text("Every").w(104.0).font(type_::LABEL).color(t.text_secondary))
+            .child(el().key("field-amount").w(120.0).h(30.0).center_y()
+                .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(10.0)
+                .child(text_input(&d.amount, type_::BODY).grow(1.0)))
+            .child(text("minutes").font(type_::LABEL).color(t.text_secondary)),
+        TriggerMode::Daily => row().key("when-fields").h(36.0).gap(10.0).center_y()
+            .child(text("Daily at").w(104.0).font(type_::LABEL).color(t.text_secondary))
+            .child(el().key("field-time").w(120.0).h(30.0).center_y()
+                .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(10.0)
+                .child(text_input(&d.time_hm, type_::BODY).grow(1.0))),
+        TriggerMode::Weekly => row().key("when-fields").h(36.0).gap(10.0).center_y()
+            .child(text("Weekly on").w(104.0).font(type_::LABEL).color(t.text_secondary))
+            .child(text("‹").key("weekday-prev").font(type_::TITLE).color(t.text)
+                .on_press(|s: &mut TaskHub| {
+                    if let Some(d) = &mut s.draft {
+                        d.weekday = (d.weekday + 6) % 7;
+                    }
+                }))
+            .child(text(WEEKDAYS[(d.weekday % 7) as usize]).key("weekday-label")
+                .font(type_::BODY).color(t.text))
+            .child(text("›").key("weekday-next").font(type_::TITLE).color(t.text)
+                .on_press(|s: &mut TaskHub| {
+                    if let Some(d) = &mut s.draft {
+                        d.weekday = (d.weekday + 1) % 7;
+                    }
+                }))
+            .child(el().key("field-time").w(120.0).h(30.0).center_y()
+                .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(10.0)
+                .child(text_input(&d.time_hm, type_::BODY).grow(1.0))),
+    };
+    when_rows.push(when_row);
+    body = body.child(crate::ui::section("sec-when", "WHEN", when_rows, t));
 
-    // Action toggles.
+    // ALERT actions
     let is_os = d.style_idx == 0;
     let is_blocking = d.style_idx == 3;
-    let mut act_row = row().key("actions").gap(6.0);
-    act_row = act_row.child(seg("act-done", "Done", d.act_done && !is_os, t, |s: &mut TaskHub| {
-        if let Some(d) = &mut s.draft {
-            if d.style_idx != 0 {
-                d.act_done = !d.act_done;
-            }
-        }
-    }));
-    act_row = act_row.child(seg("act-snooze", "Snooze", d.act_snooze && !is_os, t, |s: &mut TaskHub| {
-        if let Some(d) = &mut s.draft {
-            if d.style_idx != 0 {
-                d.act_snooze = !d.act_snooze;
-            }
-        }
-    }));
-    if !is_blocking {
-        act_row = act_row.child(seg("act-dismiss", "Dismiss", d.act_dismiss && !is_os, t, |s: &mut TaskHub| {
-            if let Some(d) = &mut s.draft {
-                if d.style_idx != 0 {
-                    d.act_dismiss = !d.act_dismiss;
-                }
-            }
+    let mut alert_rows: Vec<El> = Vec::new();
+    let done_row = crate::ui::setting_row("act-done-row", "Done",
+        Some("Mark complete / finish the cycle"),
+        crate::ui::switch_el("act-done", "Done", d.act_done && !is_os, t, |s: &mut TaskHub| {
+            if let Some(d) = &mut s.draft { if d.style_idx != 0 { d.act_done = !d.act_done; } }
+        }), t);
+    alert_rows.push(done_row);
+    // Snooze row with inline minutes field.
+    let snooze_ctrl = row().key("snooze-ctrl").gap(8.0).center_y()
+        .child(el().key("field-snooze").w(70.0).h(28.0).center_y()
+            .fill(t.control_track).radius(radius::SM).border(1.0, t.separator).px(8.0)
+            .child(text_input(&d.snooze, type_::BODY).grow(1.0)))
+        .child(text("min").font(type_::LABEL).color(t.text_secondary))
+        .child(crate::ui::switch_el("act-snooze", "Snooze", d.act_snooze && !is_os, t, |s: &mut TaskHub| {
+            if let Some(d) = &mut s.draft { if d.style_idx != 0 { d.act_snooze = !d.act_snooze; } }
         }));
-    }
-    body = body.child(col().gap(4.0)
-        .child(text(if is_os {
-            "Actions (OS notifications are set from the list)".to_string()
-        } else {
-            "Actions".to_string()
-        }).font(type_::LABEL).color(t.text_secondary))
-        .child(act_row));
-
-    // Numbers row: snooze / escalate / break length.
-    let mut nums = row().key("numbers").gap(8.0);
-    if d.act_snooze && !is_os {
-        nums = nums.child(field("field-snooze", "Snooze (min)", &d.snooze, t, 110.0));
+    alert_rows.push(crate::ui::setting_row("act-snooze-row", "Snooze",
+        Some("Refire after this many minutes"), snooze_ctrl, t));
+    if !is_blocking {
+        alert_rows.push(crate::ui::setting_row("act-dismiss-row", "Dismiss",
+            Some("Skip this occurrence"),
+            crate::ui::switch_el("act-dismiss", "Dismiss", d.act_dismiss && !is_os, t, |s: &mut TaskHub| {
+                if let Some(d) = &mut s.draft { if d.style_idx != 0 && d.style_idx != 3 { d.act_dismiss = !d.act_dismiss; } }
+            }), t));
     }
     if matches!(d.style_idx, 0 | 1 | 2) {
-        nums = nums.child(field("field-escalate", "Escalate after (min, blank = never)", &d.escalate, t, 190.0));
+        alert_rows.push(field_row("field-escalate", "Escalate → Blocking", &d.escalate, t));
     }
+    if is_os {
+        alert_rows.push(row().key("os-note").px(12.0).py(2.0)
+            .child(text("OS notifications can't report Done/Snooze — the occurrence resolves after the grace window, or escalates above.")
+                .font(type_::LABEL).color(t.text_secondary)));
+    }
+    body = body.child(crate::ui::section("sec-alert", "ALERT ACTIONS", alert_rows, t));
+
+    // BREAK (full-screen style)
     if d.style_idx == 4 {
-        nums = nums.child(field("field-break-secs", "Break (sec)", &d.break_secs, t, 110.0));
+        let mut rows: Vec<El> = Vec::new();
+        if d.kind == Kind::Ritual {
+            rows.push(field_row("field-break-text", "Instruction", &d.break_text, t));
+        }
+        rows.push(field_row("field-break-secs", "Break length (sec)", &d.break_secs, t));
+        body = body.child(crate::ui::section("sec-break", "BREAK", rows, t));
     }
-    body = body.child(nums);
 
-    if d.kind == Kind::Ritual {
-        body = body.child(field("field-break-text", "Break instruction", &d.break_text, t, 340.0));
-    }
-
-    let mut buttons = row().key("editor-buttons").gap(8.0).center_y()
-        .child(el().key("save-rule").focusable(true).role("button").label("Save")
-            .px(16.0).py(7.0).center().radius(radius::SM)
-            .fill(tok::accent(0, true))
-            .hover(t.hover)
-            .on_press(|s: &mut TaskHub| {
-                save_draft(s);
-            })
-            .child(text("Save").font(type_::LABEL).color(t.knob)));
+    // Footer
+    let mut buttons = row().key("editor-buttons").w_full().gap(8.0).center_y();
     if d.editing.is_some() {
-        buttons = buttons.child(text("Delete")
-            .key("delete-rule")
-            .font(type_::LABEL)
-            .color(rune::Color { r: 0.95, g: 0.45, b: 0.4, a: 1.0 })
-            .on_press(|s: &mut TaskHub| delete_draft(s)));
+        buttons = buttons.child(el().key("delete-rule").role("button").label("Delete rule")
+            .focusable(true)
+            .px(14.0).py(8.0).center().radius(radius::SM)
+            .fill(rune::Color { r: 0.95, g: 0.35, b: 0.3, a: 0.12 })
+            .hover(t.hover)
+            .on_press(|s: &mut TaskHub| delete_draft(s))
+            .child(text("Delete").font(type_::LABEL)
+                .color(rune::Color { r: 0.98, g: 0.55, b: 0.5, a: 1.0 })));
     }
+    buttons = buttons.child(el().grow(1.0));
+    buttons = buttons.child(el().key("cancel-draft-btn").role("button").label("Cancel")
+        .focusable(true)
+        .px(14.0).py(8.0).center().radius(radius::SM)
+        .fill(t.control_track)
+        .hover(t.hover)
+        .on_press(|s: &mut TaskHub| s.draft = None)
+        .child(text("Cancel").font(type_::LABEL).color(t.text)));
+    buttons = buttons.child(el().key("save-rule").role("button").label("Save rule")
+        .focusable(true)
+        .px(20.0).py(8.0).center().radius(radius::SM)
+        .fill(tok::accent(0, true))
+        .shadow(2.0, 10.0, t.shadow_soft)
+        .hover(t.hover)
+        .on_press(|s: &mut TaskHub| {
+            save_draft(s);
+        })
+        .child(text("Save").font(type_::LABEL).color(t.knob)));
     body = body.child(buttons);
-    body
+
+    body.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0)
 }
