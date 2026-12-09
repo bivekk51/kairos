@@ -5,6 +5,7 @@ use crate::alert::{ActiveAlert, ActiveToast, PendingFire, SnoozeTimer, TickFx, U
 use crate::model::{ActionKind, AlertRule};
 use crate::scheduler::SchedShared;
 use crate::store::Store;
+use crate::ui_editor::Draft;
 use rune::{AppHandle, OverlayHandle, Tray, WindowHandle};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -53,6 +54,8 @@ pub struct TaskHub {
     pub alert_handle: Option<WindowHandle>,
     pub tray_slot: Option<Arc<Mutex<Option<Tray>>>>,
     pub tab: Tab,
+    /// Editor draft (not persisted).
+    pub draft: Option<Draft>,
 }
 
 impl TaskHub {
@@ -78,6 +81,7 @@ impl TaskHub {
             alert_handle: None,
             tray_slot: None,
             tab: Tab::default(),
+            draft: None,
         }
     }
 

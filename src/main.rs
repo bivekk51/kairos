@@ -1,4 +1,5 @@
-//! TaskHub — skeleton replaced task-by-task per docs/superpowers/plans/2026-12-09-taskhub.md.
+//! TaskHub — lean tray-resident reminders/tasks/interval rituals on Rune.
+//! See docs/superpowers/specs/2026-12-09-taskhub-design.md.
 
 #![forbid(unsafe_code)]
 
@@ -7,19 +8,53 @@ mod model;
 mod scheduler;
 mod state;
 mod store;
+mod ui;
+mod ui_editor;
 
-use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, col, text};
+use model::{Kind, now_unix};
+use state::{Tab, TaskHub};
+use store::{HistoryEvent, Store};
+use ui_editor::Draft;
 
-struct State;
+fn init_state() -> TaskHub {
+    let path = store::app_data_file();
+    TaskHub::new(Store::load(&path), path)
+}
 
-fn view(_s: &State, _: &mut Cx<State>) -> El {
-    let t = tok::theme(true);
-    col().w_full().h_full().center().gap(12.0).fill(t.bg)
-        .child(text("TaskHub").font(type_::TITLE).color(t.text))
-        .child(text("Scaffold — building…").font(type_::BODY).color(t.text_secondary))
+fn scene_editor(s: &mut TaskHub) {
+    s.tab = Tab::Rules;
+    s.draft = Some(Draft::new(Kind::Task));
+}
+
+fn scene_history(s: &mut TaskHub) {
+    let now = now_unix();
+    s.tab = Tab::History;
+    s.store.record(HistoryEvent {
+        rule_id: 1,
+        title: "20-20-20 eye break".into(),
+        outcome: model::Outcome::Done,
+        at: now - 120,
+    });
+    s.store.record(HistoryEvent {
+        rule_id: 2,
+        title: "Drink water".into(),
+        outcome: model::Outcome::Ignored,
+        at: now - 3600,
+    });
+}
+
+fn scene_settings(s: &mut TaskHub) {
+    s.tab = Tab::Settings;
 }
 
 fn main() {
-    rune::run(AppSpec::new("TaskHub", (760.0, 540.0), || State, view));
+    rune::run(rune::AppSpec {
+        scenes: &[
+            ("main", |_| {}),
+            ("editor", scene_editor),
+            ("history", scene_history),
+            ("settings", scene_settings),
+        ],
+        ..rune::AppSpec::new("TaskHub", (760.0, 540.0), init_state, ui::view)
+    });
 }
