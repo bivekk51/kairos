@@ -1,73 +1,85 @@
 # TaskHub
 
-A lean, tray-resident reminder maker for the desktop, built on [Rune](https://github.com/anomalyco/rune).
+A lean, tray-resident reminder maker for the desktop, built on [Rune](https://github.com/anomalyco/rune) with its `rune-kit` components and OpenCode theme.
 
-One app for three shapes of nudge:
+![TaskHub main window: rule list and editor](docs/screenshots/main.png)
 
-- **Reminders** — one-time at a time, after an interval, daily, or weekly.
-- **Tasks** — same triggers, checkable from the list, with Done/Snooze/Dismiss outcomes.
-- **Interval rituals** — a repeating loop with a break: the **20-20-20 eye rule**
-  (every 20 min, look at something ~6 m away for 20 s) ships as a preset, alongside
-  Pomodoro (25 min + 5 min break) and an hourly water toast. Any preset is just a
-  prefilled rule you can edit into anything.
+One app for three shapes of nudge — a one-time **Reminder**, a checkable **Task**, and a looping **Ritual** — each with its own trigger and its own way of interrupting you. Create a rule, pick how it should get your attention (with a live **Preview**), and close the window: TaskHub keeps running in the tray and fires on schedule.
 
-## Alert surfaces (per rule, your pick)
+Ships with three presets: **20-20-20 eye break** (every 20 min → full-screen 20-second break), **Drink water** (hourly popup), and **Pomodoro** (25 min work + 5 min break, off by default). Every preset is just a prefilled rule — edit it into anything.
 
-| Surface | Behaviour |
+## Alert surfaces
+
+| Surface | What happens |
 |---|---|
-| **OS notif** | Real system notification (`rune-notify`), fire-and-forget |
-| **Popup** | Small always-on-top corner card, auto-hides (8 s), Done/Snooze/Dismiss |
-| **Modal** | Card over a dimmed backdrop; Esc / backdrop / × dismisses |
-| **Blocking** | No Esc, no ×, no backdrop dismiss — Done/Snooze only, with a hard-cap auto-snooze (default 10 min) so it can never trap you |
-| **Break** | Full-screen quiet countdown with your break instruction; expiry counts as Done |
+| **OS notification** | System banner (`rune-notify`). Fire-and-forget — no Done/Snooze buttons, since the OS can't report them back. |
+| **Popup** | Small always-on-top corner card that fades away on its own. Done / Snooze / Dismiss. |
+| **Modal** | Card over a dimmed backdrop. Esc, backdrop click, or × dismisses it. |
+| **Blocking** | Blocks the screen until you finish: no Esc, no ×, no backdrop dismiss — Done/Snooze only, with a hard-cap auto-snooze (default 10 min) so it can never trap you. |
+| **Full-screen break** | Quiet full-screen countdown with your break instruction, for eye-rest rituals. |
 
-Any gentle surface can **escalate** to Blocking if ignored for N minutes (once per
-occurrence). Foreground alerts queue one-at-a-time; toasts and OS notifications never block.
+![Blocking alert](docs/screenshots/blocking.png)
 
-## Lean by construction
+![Popup toast](docs/screenshots/toast.png)
 
-- The scheduler is one thread blocked on a condvar until the earliest deadline — no tick
-  loops, no polling. Measured on the dev build: **0 CPU ticks over 5 s at steady state**
-  with the window open (startup/GPU init excluded), and Rune's own
-  `scripts/app-audit` reports no findings on this repo.
-- Tray-resident: closing the window keeps the app running in the system tray
-  (Open / Pause all / Next-up / Quit); `--background` starts tray-only.
-- Alert windows are created on fire and destroyed on dismiss; tray-only mode holds no window.
-- One JSON file (`~/.config/taskhub/store.json`, or `$XDG_CONFIG_HOME/taskhub/`), written
-  only when something changes; history capped at 500 events.
-- Dependencies beyond Rune: `serde`/`serde_json`, `time` only. Release profile strips symbols.
+Any gentle surface can **escalate to Blocking** if ignored for N minutes. Foreground alerts queue one at a time (blocking first); popups and OS notifications never block anything.
 
-## Run
+![Full-screen break](docs/screenshots/break.png)
+
+## Quick start
 
 ```sh
-cargo run --release          # windowed; close it and it lives in the tray
-cargo run --release -- --background   # tray-only from the start
+cargo build --release
+./target/release/taskhub            # windowed; close it and it lives in the tray
+./target/release/taskhub --background   # tray-only from the start
 ```
 
-Launch-at-login is a toggle in Settings (starts with `--background`).
-Quit via the tray menu or Ctrl/Cmd+Q.
+Linux needs Rune's runtime libraries (`libxkbcommon`, `libwayland-client` — e.g. `pacman -S libxkbcommon wayland` on Arch, `apt-get install libxkbcommon0 libwayland-client0` on Debian/Ubuntu).
 
-## Caveats (honest ones)
+**Make your first rule:** `+ New rule` → pick a kind and an alert surface (cards show a mini illustration of each) → set when it should fire ("In [1] minutes", "Every [20] minutes", "Daily at [09:00]"…) → **Preview** to see the interruption → **Save**.
 
-- Timers fire only while the app is running — that's the tray-resident design.
-  Missed-while-asleep handling: fire once on wake (default) or skip missed ritual
-  cycles (Settings → *Skip missed rituals*).
+**Tray menu:** Open TaskHub · what's next · Pause all · Quit. Closing the window never quits the app; quit from the tray or with Ctrl/Cmd+Q. **Settings** (in the sidebar) holds launch-at-login, pause-all, missed-alert behaviour, and snooze/hard-cap timings.
+
+## How it works
+
+- **One rule model.** Reminder, Task, and Ritual are presets over a single `AlertRule`: a trigger (`At`, `After`, `Every`, `DailyAt`, `WeeklyAt`), an alert surface, actions (Done / Snooze / Dismiss), and optional escalation. The scheduler and dispatcher never branch on kind.
+- **Lean scheduler.** A single thread sleeps on a condvar until the nearest deadline, then wakes the UI once. No tick loops, no polling. Measured: **0 CPU ticks over 5 s at steady state** with the window open, and Rune's `app-audit` script reports no findings on this repo.
+- **On-demand surfaces.** Alert windows and toasts are created when they fire and destroyed when dismissed; tray-only mode holds no window at all.
+- **One file of state.** Rules, settings, and a capped history (500 events) live in `~/.config/taskhub/store.json` (or `$XDG_CONFIG_HOME/taskhub/store.json`), written atomically and only when something changes.
+- **Missed alerts.** After sleep or pause, overdue rules fire **once** on wake (default) — or missed ritual cycles are skipped silently (Settings → *Missed alerts*). Nothing replays a backlog.
+- **Dependencies** beyond Rune: `rune-kit`, `rune-theme-opencode` (same pinned rev), `serde`/`serde_json`, `time`. No async runtime, no database, no webview. Release binary is stripped.
+
+Architecture (single crate, ~3.4k lines):
+
+| File | Owns |
+|---|---|
+| `src/model.rs` | Rule types, next-fire math, lifecycle outcomes, presets (pure, no Rune) |
+| `src/store.rs` | JSON persistence (atomic saves, capped history, corrupt-file recovery) |
+| `src/scheduler.rs` | Condvar timer thread that wakes the UI at deadlines |
+| `src/alert.rs` | Firing, queueing, escalation, snooze, hard-cap state machine |
+| `src/ui.rs` / `src/ui_editor.rs` | Main window (sidebar, list, grouped editor) on rune-kit |
+| `src/ui_surfaces.rs` | Blocking/modal/break window, toast overlay, OS notifications, poll glue |
+| `src/state.rs` | Shared app state |
+
+## Caveats
+
+- Timers fire only while the app is running — that's the tray-resident design; quit the app and nothing fires until relaunch (launch-at-login helps).
 - "Blocking" is in-app only: it ignores Esc/×/backdrop, but cannot OS-lock your screen.
-- Rune is pre-release; this project pins Rune `dev` rev
-  `6a7cb4fadafb212e16aca94369f8abea8066b036` with the matching `[patch.crates-io]` block
-  in `Cargo.toml`. To bump: update every `rev`, check Rune's root `Cargo.toml` at the new
-  rev for patch-list drift, rebuild.
+- Rune is pre-release. This project pins rev `6a7cb4fadafb212e16aca94369f8abea8066b036` with the matching `[patch.crates-io]` block in `Cargo.toml`. To bump: update every `rev`, check Rune's root `Cargo.toml` at the new rev for patch-list drift, rebuild.
+- Primary platform is Linux; macOS/Windows work through Rune's cross-platform hosts but are less exercised.
 
-## Verify (headless, no display needed)
+## Development
 
 ```sh
-cargo test                                    # 37 tests: model math, store, scheduler, engine, UI wiring
-./target/debug/taskhub --list-scenes          # main editor history settings blocking break toast
-./target/debug/taskhub --snap /tmp/main.png --scene main
+cargo test                                   # 49 tests: model math, store, scheduler, alert engine, UI wiring
+cargo build                                  # debug
+cargo build --release                        # release (headless --snap is debug-only in Rune)
+./target/debug/taskhub --list-scenes         # main editor history settings blocking break toast
+./target/debug/taskhub --snap /tmp/main.png --scene main --scale 2
 ./target/debug/taskhub --window alert --snap /tmp/blocking.png --scene blocking
-./target/debug/taskhub --window alert --snap /tmp/break.png --scene break
 ./target/debug/taskhub --window taskhub-toast --snap /tmp/toast.png --scene toast
 ```
 
-Design: `docs/superpowers/specs/2026-12-09-taskhub-design.md` ·
-Plan: `docs/superpowers/plans/2026-12-09-taskhub.md` · MIT.
+Design docs live in [`docs/superpowers/specs/`](docs/superpowers/specs/) (original design, UI v2 kit redesign); the implementation plan is in [`docs/superpowers/plans/`](docs/superpowers/plans/). Screenshots in this README are headless renders of the real app (`--snap`, scale 2).
+
+MIT · Built on [Rune](https://github.com/anomalyco/rune) (MIT, © Anomaly).
