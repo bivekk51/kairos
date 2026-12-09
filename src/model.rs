@@ -96,6 +96,8 @@ pub enum Outcome {
     Dismissed,
     Ignored,
     Skipped,
+    /// Recorded when the user snoozes; the occurrence itself stays unresolved.
+    Snoozed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -194,7 +196,7 @@ pub fn resolve_outcome(
                     }
                     rule.next_fire_at = Some(action_at + iv);
                 }
-                Outcome::Dismissed | Outcome::Ignored | Outcome::Skipped => {
+                Outcome::Dismissed | Outcome::Ignored | Outcome::Skipped | Outcome::Snoozed => {
                     rule.next_fire_at = Some(scheduled_fire + iv);
                 }
             }

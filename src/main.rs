@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod alert;
 mod model;
 mod scheduler;
+mod state;
 mod store;
 
 use rune::tok::{self, type_};
