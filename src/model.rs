@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use time::{Duration as TDuration, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
-pub type UnixSecs = i64;
-
 pub fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

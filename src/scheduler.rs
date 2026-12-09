@@ -5,7 +5,6 @@
 
 use crate::model::now_unix;
 use std::sync::{Arc, Condvar, Mutex};
-use std::task::Waker;
 use std::time::Duration;
 
 struct SchedInner {
@@ -42,9 +41,11 @@ impl SchedShared {
         self.cv.notify_all();
     }
 
-    /// Spawn the timer thread. It removes due deadlines before waking the UI,
+    /// Spawn the timer thread. `wake` fires once per deadline batch (Rune's
+    /// `Waker` or a test counter). Due deadlines are removed before waking,
     /// so a slow UI can never cause a busy wake loop.
-    pub fn spawn(self: &Arc<Self>, waker: Waker) -> std::thread::JoinHandle<()> {
+    pub fn spawn<F: Fn() + Send + Sync + 'static>(self: &Arc<Self>, wake: F) -> std::thread::JoinHandle<()> {
+        let wake = Arc::new(wake);
         let shared = self.clone();
         std::thread::spawn(move || loop {
             enum Step {
@@ -80,7 +81,7 @@ impl SchedShared {
             match step {
                 Step::Shutdown => return,
                 Step::Wait => continue,
-                Step::Due => waker.clone().wake(),
+                Step::Due => wake(),
             }
         })
     }
@@ -92,21 +93,15 @@ mod tests {
     use crate::model::now_unix;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::task::Wake;
     use std::time::Duration;
-
-    struct Counting(Arc<AtomicUsize>);
-    impl Wake for Counting {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
 
     fn setup() -> (Arc<SchedShared>, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
         let count = Arc::new(AtomicUsize::new(0));
         let shared = SchedShared::new();
-        let waker: Waker = Waker::from(Arc::new(Counting(count.clone())));
-        let handle = shared.spawn(waker);
+        let counter = count.clone();
+        let handle = shared.spawn(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
         (shared, count, handle)
     }
 

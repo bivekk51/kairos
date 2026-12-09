@@ -245,11 +245,38 @@ pub fn apply_fx(s: &mut TaskHub, tx: &mut Tx) {
 
 /// Shared `AppSpec::poll`/`SharedWindowSpec::poll`: tick the engine, apply
 /// effects, re-arm the scheduler thread, persist when dirty.
+fn tray_menu(paused: bool, next_label: &str) -> Vec<rune::TrayItem> {
+    vec![
+        rune::TrayItem::action("open", "Open TaskHub"),
+        rune::TrayItem::action("next", next_label.to_string()),
+        rune::TrayItem::check("pause", "Pause all", paused),
+        rune::TrayItem::Separator,
+        rune::TrayItem::action("quit", "Quit"),
+    ]
+}
+
+fn tray_refresh(s: &mut TaskHub) {
+    s.fx.tray_dirty = false;
+    if let Some(slot) = &s.tray_slot {
+        if let Ok(g) = slot.lock() {
+            if let Some(tray) = g.as_ref() {
+                let next = crate::ui::next_up_label(s, now_unix(), local_offset());
+                tray.set_menu(tray_menu(s.paused, &next));
+                tray.set_tooltip(format!("TaskHub — {next}"));
+            }
+        }
+    }
+}
+
 pub fn poll_app(s: &mut TaskHub, _t: f64, tx: &mut Tx) -> bool {
     let now = now_unix();
     let off = local_offset();
+    let tray_dirty = s.fx.tray_dirty;
     let changed = tick(s, now, off);
     apply_fx(s, tx);
+    if tray_dirty || s.fx.tray_dirty {
+        tray_refresh(s);
+    }
     s.sched.arm(deadlines(s));
     if s.dirty {
         let _ = s.store.save(&s.store_path);

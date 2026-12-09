@@ -65,7 +65,7 @@ fn style_label(style: AlertStyle) -> &'static str {
     }
 }
 
-fn next_up_label(s: &TaskHub, now: i64, off: time::UtcOffset) -> String {
+pub fn next_up_label(s: &TaskHub, now: i64, off: time::UtcOffset) -> String {
     if s.paused {
         return "Paused — alerts held".into();
     }
@@ -230,6 +230,8 @@ fn settings_tab(s: &TaskHub, t: Theme) -> El {
             .child(switch_el("set-login", "Launch at login", st.launch_at_login, t, |s: &mut TaskHub| {
                 s.store.settings.launch_at_login = !s.store.settings.launch_at_login;
                 s.mark_dirty();
+                let want = s.store.settings.launch_at_login;
+                crate::apply_launch_at_login(s.app_handle.clone(), want);
             })))
         .child(row().w_full().justify_between().center_y()
             .child(text("Pause all alerts").font(type_::BODY).color(t.text))

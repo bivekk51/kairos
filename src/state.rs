@@ -71,7 +71,7 @@ impl TaskHub {
             unresolved: Vec::new(),
             snooze_timers: Vec::new(),
             next_occ: 1,
-            fx: TickFx::default(),
+            fx: TickFx { tray_dirty: true, ..Default::default() },
             dirty: false,
             alert_window_open: false,
             notify_enabled: false,
