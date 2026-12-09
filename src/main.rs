@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod model;
+mod scheduler;
 mod store;
 
 use rune::tok::{self, type_};
