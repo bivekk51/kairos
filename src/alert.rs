@@ -25,6 +25,8 @@ pub struct PendingFire {
     pub scheduled_fire: i64,
     pub escalated: bool,
     pub hardcap_used: bool,
+    /// Queue class: 0 escalated blocking, 1 blocking/break, 2 closable.
+    pub rank: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -111,8 +113,12 @@ fn sync_alert_window(s: &mut TaskHub) {
     }
 }
 
-fn show_newest_toast(s: &mut TaskHub) {
-    if let Some(t) = s.toasts.last() {
+fn show_next_toast(s: &mut TaskHub) {
+    // The OLDEST toast is the visible one; newer toasts wait their turn.
+    if s.toast_occ_shown.is_some_and(|occ| s.toasts.iter().any(|t| t.occ == occ)) {
+        return;
+    }
+    if let Some(t) = s.toasts.first() {
         let (occ, rule_id) = (t.occ, t.rule_id);
         let (title, body, actions, snooze_mins) = match s.rule(rule_id) {
             Some(r) => (r.title.clone(), r.body.clone(), r.actions.clone(), r.snooze_mins),
@@ -138,6 +144,18 @@ fn hide_toast_overlay(s: &mut TaskHub) {
     }
 }
 
+/// A blocking alert must always be escapable by an explicit action:
+/// guarantee Done + Snooze, never Dismiss.
+fn blocking_actions(actions: &[ActionKind]) -> Vec<ActionKind> {
+    let mut out = vec![ActionKind::Done, ActionKind::Snooze];
+    for a in actions {
+        if *a != ActionKind::Done && *a != ActionKind::Snooze && *a != ActionKind::Dismiss && !out.contains(a) {
+            out.push(*a);
+        }
+    }
+    out
+}
+
 fn activate(s: &mut TaskHub, occ: u64, rule_id: u64, scheduled_fire: i64, flags: FireFlags, now: i64) {
     let Some(rule) = s.rule(rule_id).cloned() else { return };
     let style = if flags.escalated { AlertStyle::ModalBlocking } else { rule.style };
@@ -151,6 +169,11 @@ fn activate(s: &mut TaskHub, occ: u64, rule_id: u64, scheduled_fire: i64, flags:
     let break_end = match style {
         AlertStyle::FullscreenBreak { break_secs } => Some(now + i64::from(break_secs)),
         _ => None,
+    };
+    let actions = if style == AlertStyle::ModalBlocking {
+        blocking_actions(&rule.actions)
+    } else {
+        rule.actions.clone()
     };
     s.foreground = Some(ActiveAlert {
         occ,
@@ -166,17 +189,25 @@ fn activate(s: &mut TaskHub, occ: u64, rule_id: u64, scheduled_fire: i64, flags:
         title: rule.title,
         body: rule.body,
         break_text: rule.break_text,
-        actions: rule.actions,
+        actions,
         snooze_mins: rule.snooze_mins.max(1),
     });
     sync_alert_window(s);
 }
 
 fn promote_next(s: &mut TaskHub, now: i64) {
+    if s.paused {
+        return; // queued alerts are held until resume (tick promotes then)
+    }
     while s.foreground.is_none() {
-        let Some(idx) = s.queue.iter().position(|p| p.escalated).or(if s.queue.is_empty() { None } else { Some(0) }) else {
-            return;
-        };
+        // Lowest rank class first, FIFO within the class.
+        let mut best: Option<usize> = None;
+        for (i, p) in s.queue.iter().enumerate() {
+            if best.is_none_or(|b| p.rank < s.queue[b].rank) {
+                best = Some(i);
+            }
+        }
+        let Some(idx) = best else { return };
         let p = s.queue.remove(idx).expect("index checked");
         match s.rule(p.rule_id) {
             Some(r) if r.enabled => {
@@ -234,19 +265,24 @@ fn dispatch(s: &mut TaskHub, rule_id: u64, scheduled_fire: i64, flags: FireFlags
                 expires_at: now + i64::from(auto_hide_secs.max(1)),
                 escalate_at: esc,
             });
-            show_newest_toast(s);
+            show_next_toast(s);
         }
         _ => {
             if s.foreground.is_none() {
                 activate(s, occ, rule_id, scheduled_fire, flags, now);
             } else if !s.queue.iter().any(|p| p.rule_id == rule_id) {
-                let p = PendingFire { occ, rule_id, scheduled_fire, escalated: flags.escalated, hardcap_used: flags.hardcap_used };
-                if flags.escalated {
-                    let idx = s.queue.iter().position(|q| !q.escalated).unwrap_or(s.queue.len());
-                    s.queue.insert(idx, p);
+                let rank = if flags.escalated {
+                    0
                 } else {
-                    s.queue.push_back(p);
-                }
+                    match style {
+                        AlertStyle::ModalBlocking | AlertStyle::FullscreenBreak { .. } => 1,
+                        _ => 2,
+                    }
+                };
+                s.queue.push_back(PendingFire {
+                    occ, rule_id, scheduled_fire,
+                    escalated: flags.escalated, hardcap_used: flags.hardcap_used, rank,
+                });
             }
         }
     }
@@ -315,7 +351,7 @@ pub fn resolve_toast(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64,
     }
     if was_shown {
         hide_toast_overlay(s);
-        show_newest_toast(s);
+        show_next_toast(s);
     }
     true
 }
@@ -405,13 +441,28 @@ pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
             dispatch(s, t.rule_id, t.scheduled_fire,
                 FireFlags { escalated: true, hardcap_used: false }, Some(occ), now, off);
             changed = true;
+        } else if t.expires_at <= now && t.escalate_at.is_some_and(|e| e > now) {
+            // Toast gone but escalation still pending: park in unresolved
+            // (like an OS notification) instead of resolving Ignored.
+            let was_shown = s.toast_occ_shown == Some(occ);
+            s.toasts.remove(idx);
+            let esc = t.escalate_at.expect("checked above");
+            s.unresolved.push(Unresolved {
+                occ, rule_id: t.rule_id, scheduled_fire: t.scheduled_fire,
+                resolve_at: esc, escalate_at: Some(esc),
+            });
+            if was_shown {
+                hide_toast_overlay(s);
+                show_next_toast(s);
+            }
+            changed = true;
         } else if t.expires_at <= now {
             let was_shown = s.toast_occ_shown == Some(occ);
             s.toasts.remove(idx);
             finish(s, t.rule_id, Outcome::Ignored, t.scheduled_fire, now, off);
             if was_shown {
                 hide_toast_overlay(s);
-                show_newest_toast(s);
+                show_next_toast(s);
             }
             changed = true;
         }
@@ -445,6 +496,7 @@ pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
             let cap = i64::from(s.store.settings.hard_cap_min.max(1)) * 60;
             if let Some(f) = &mut s.foreground {
                 f.style = AlertStyle::ModalBlocking;
+                f.actions = blocking_actions(&f.actions);
                 f.escalated = true;
                 f.escalate_at = None;
                 f.hardcap_at = Some(now + cap);
@@ -467,6 +519,7 @@ pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
         }
     }
 
+    promote_next(s, now);
     sync_alert_window(s);
     changed
 }
@@ -474,7 +527,26 @@ pub fn tick(s: &mut TaskHub, now: i64, off: UtcOffset) -> bool {
 /// Every unix time the scheduler thread must wake for; empty while paused.
 pub fn deadlines(s: &TaskHub) -> Vec<i64> {
     if s.paused {
-        return Vec::new();
+        // New firings are held, but timers for already-visible alerts
+        // (hard cap, break end, escalation, toast expiry) keep running.
+        let mut out: Vec<i64> = Vec::new();
+        for t in &s.toasts {
+            out.push(t.expires_at);
+            if let Some(e) = t.escalate_at { out.push(e); }
+        }
+        for u in &s.unresolved {
+            out.push(u.resolve_at);
+            if let Some(e) = u.escalate_at { out.push(e); }
+        }
+        if let Some(fg) = &s.foreground {
+            if let Some(e) = fg.escalate_at { out.push(e); }
+            if let Some(h) = fg.hardcap_at { out.push(h); }
+            if let Some(b) = fg.break_end {
+                out.push(b);
+                out.push(now_unix() + 1);
+            }
+        }
+        return out;
     }
     let mut out: Vec<i64> = Vec::new();
     for r in &s.store.rules {
@@ -515,7 +587,6 @@ pub fn deadlines(s: &TaskHub) -> Vec<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::*;
     use crate::state::TaskHub;
     use crate::store::{CatchUp, Store};
     use std::collections::VecDeque;
@@ -699,6 +770,114 @@ mod tests {
         assert!(s.foreground.is_none());
         assert_eq!(s.store.history.back().unwrap().outcome, Outcome::Done);
         assert_eq!(s.store.rules[0].next_fire_at, Some(T + 21 + 1200));
+    }
+
+    #[test]
+    fn os_escalation_guarantees_blocking_actions() {
+        let mut r = mk(1, Kind::Reminder, Trigger::At(T), AlertStyle::OsNotification, Some(T));
+        r.escalate_after_min = Some(1);
+        r.actions = vec![]; // editor clears actions for OS notifications
+        let mut s = hub(vec![r]);
+        tick(&mut s, T, OFF);
+        tick(&mut s, T + 61, OFF);
+        let fg = s.foreground.as_ref().expect("escalated blocking");
+        assert_eq!(fg.style, AlertStyle::ModalBlocking);
+        assert!(fg.actions.contains(&ActionKind::Done), "blocking must offer Done: {:?}", fg.actions);
+        assert!(fg.actions.contains(&ActionKind::Snooze), "blocking must offer Snooze");
+        assert!(!fg.actions.contains(&ActionKind::Dismiss));
+    }
+
+    #[test]
+    fn closable_dismiss_only_escalation_gains_done() {
+        let mut r = mk(1, Kind::Reminder, Trigger::At(T), AlertStyle::ModalClosable, Some(T));
+        r.escalate_after_min = Some(1);
+        r.actions = vec![ActionKind::Dismiss];
+        let mut s = hub(vec![r]);
+        tick(&mut s, T, OFF);
+        tick(&mut s, T + 61, OFF);
+        let fg = s.foreground.as_ref().expect("escalated blocking");
+        assert_eq!(fg.style, AlertStyle::ModalBlocking);
+        assert!(fg.actions.contains(&ActionKind::Done));
+        assert!(!fg.actions.contains(&ActionKind::Dismiss));
+    }
+
+    #[test]
+    fn toast_escalation_survives_expiry_tick() {
+        let mut r = mk(1, Kind::Ritual, Trigger::Every { minutes: 20, anchor: T - 1200 },
+            AlertStyle::ToastPopup { auto_hide_secs: 8 }, Some(T));
+        r.escalate_after_min = Some(1);
+        r.actions = vec![ActionKind::Done, ActionKind::Snooze];
+        let mut s = hub(vec![r]);
+        tick(&mut s, T, OFF);
+        assert_eq!(s.toasts.len(), 1);
+        tick(&mut s, T + 9, OFF); // expiry tick BEFORE the escalation deadline
+        assert!(s.toasts.is_empty());
+        assert_eq!(s.unresolved.len(), 1, "expired toast with pending escalation stays unresolved");
+        assert!(s.store.history.is_empty(), "occurrence must not resolve Ignored yet");
+        tick(&mut s, T + 61, OFF);
+        let fg = s.foreground.as_ref().expect("escalated after expiry");
+        assert_eq!(fg.style, AlertStyle::ModalBlocking);
+    }
+
+    #[test]
+    fn paused_visible_hardcap_still_fires() {
+        let r = mk(1, Kind::Reminder, Trigger::At(T), AlertStyle::ModalBlocking, Some(T));
+        let mut s = hub(vec![r]);
+        tick(&mut s, T, OFF);
+        assert!(s.foreground.is_some());
+        s.paused = true;
+        assert!(deadlines(&s).contains(&(T + 600)), "visible hard-cap deadline stays armed while paused: {:?}", deadlines(&s));
+        tick(&mut s, T + 601, OFF);
+        assert!(s.foreground.is_none(), "hard cap auto-snoozes even while paused");
+        assert_eq!(s.snooze_timers.len(), 1);
+    }
+
+    #[test]
+    fn paused_done_does_not_promote_queued() {
+        let a = mk(1, Kind::Reminder, Trigger::At(T), AlertStyle::ModalBlocking, Some(T));
+        let b = mk(2, Kind::Reminder, Trigger::At(T), AlertStyle::ModalClosable, Some(T));
+        let mut s = hub(vec![a, b]);
+        tick(&mut s, T, OFF);
+        let occ_a = s.foreground.as_ref().unwrap().occ;
+        s.paused = true;
+        assert!(resolve_active(&mut s, occ_a, ResolveAction::Outcome(Outcome::Done), T + 10, OFF));
+        assert!(s.foreground.is_none(), "queued alert held while paused");
+        assert_eq!(s.queue.len(), 1);
+        s.paused = false;
+        tick(&mut s, T + 11, OFF);
+        assert_eq!(s.foreground.as_ref().unwrap().rule_id, 2, "promotes on resume");
+    }
+
+    #[test]
+    fn toast_stack_shows_oldest_first() {
+        let mk_toast = |id: u64| mk(id, Kind::Ritual, Trigger::Every { minutes: 60, anchor: T - 3600 },
+            AlertStyle::ToastPopup { auto_hide_secs: 60 }, Some(T));
+        let mut s = hub(vec![mk_toast(1), mk_toast(2), mk_toast(3)]);
+        tick(&mut s, T, OFF);
+        assert_eq!(s.toasts.len(), 3);
+        let first = s.toasts[0].occ;
+        let second = s.toasts[1].occ;
+        assert_eq!(s.fx.show_toast.as_ref().unwrap().occ, first, "oldest toast visible first");
+        s.fx = crate::alert::TickFx::default();
+        assert!(resolve_toast(&mut s, first, ResolveAction::Outcome(Outcome::Done), T + 1, OFF));
+        assert_eq!(s.fx.show_toast.as_ref().unwrap().occ, second, "next oldest shown after resolve");
+    }
+
+    #[test]
+    fn queue_blocking_before_closable() {
+        let a = mk(1, Kind::Reminder, Trigger::At(T), AlertStyle::ModalClosable, Some(T));
+        let b = mk(2, Kind::Reminder, Trigger::At(T), AlertStyle::ModalClosable, Some(T));
+        let c = mk(3, Kind::Reminder, Trigger::At(T), AlertStyle::ModalBlocking, Some(T));
+        let mut s = hub(vec![a, b, c]);
+        tick(&mut s, T, OFF);
+        assert_eq!(s.foreground.as_ref().unwrap().rule_id, 1);
+        assert_eq!(s.queue.len(), 2);
+        let occ_a = s.foreground.as_ref().unwrap().occ;
+        assert!(resolve_active(&mut s, occ_a, ResolveAction::Outcome(Outcome::Done), T + 1, OFF));
+        assert_eq!(s.foreground.as_ref().unwrap().rule_id, 3, "blocking jumps closable queue");
+        let occ_c = s.foreground.as_ref().unwrap().occ;
+        assert!(resolve_active(&mut s, occ_c, ResolveAction::Outcome(Outcome::Done), T + 2, OFF));
+        assert_eq!(s.foreground.as_ref().unwrap().rule_id, 2);
     }
 
     #[test]

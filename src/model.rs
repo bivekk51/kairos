@@ -182,7 +182,9 @@ pub fn resolve_outcome(
         }
         Trigger::DailyAt { .. } | Trigger::WeeklyAt { .. } => {
             rule.done = false;
-            rule.next_fire_at = next_fire(rule, scheduled_fire, off);
+            // First slot after BOTH the scheduled fire and the action: a rule
+            // resolved days late (sleep catch-up) never replays missed slots.
+            rule.next_fire_at = next_fire(rule, scheduled_fire.max(action_at), off);
         }
         Trigger::Every { minutes, .. } => {
             let iv = i64::from(minutes.max(1)) * 60;
@@ -195,7 +197,9 @@ pub fn resolve_outcome(
                     rule.next_fire_at = Some(action_at + iv);
                 }
                 Outcome::Dismissed | Outcome::Ignored | Outcome::Skipped | Outcome::Snoozed => {
-                    rule.next_fire_at = Some(scheduled_fire + iv);
+                    // Anchor phase preserved, but never a slot in the past:
+                    // long-sleep catch-up jumps straight to the next future slot.
+                    rule.next_fire_at = next_fire(rule, scheduled_fire.max(action_at), off);
                 }
             }
         }
@@ -378,5 +382,25 @@ mod tests {
         let mut r = rule(Trigger::DailyAt { hour: 0, minute: 0 });
         schedule_next(&mut r, T0, UtcOffset::UTC);
         assert_eq!(r.next_fire_at, Some(T0));
+    }
+
+    #[test]
+    fn ritual_ignored_after_long_sleep_jumps_to_future_slot() {
+        let mut r = rule(Trigger::Every { minutes: 20, anchor: T0 });
+        r.kind = Kind::Ritual;
+        let action = T0 + 260_400; // ~3 days after the scheduled slot
+        resolve_outcome(&mut r, Outcome::Ignored, T0 + 1200, action, UtcOffset::UTC);
+        assert_eq!(r.next_fire_at, Some(T0 + 261_600));
+        assert!(r.next_fire_at.unwrap() > action);
+    }
+
+    #[test]
+    fn daily_ignored_after_long_sleep_jumps_to_future_slot() {
+        let mut r = rule(Trigger::DailyAt { hour: 9, minute: 0 });
+        r.kind = Kind::Task;
+        let scheduled = T0 + 9 * 3600;
+        let action = T0 + 3 * 86_400 + 10 * 3600; // day 4, 10:00
+        resolve_outcome(&mut r, Outcome::Ignored, scheduled, action, UtcOffset::UTC);
+        assert_eq!(r.next_fire_at, Some(T0 + 4 * 86_400 + 9 * 3600));
     }
 }

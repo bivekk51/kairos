@@ -28,8 +28,11 @@ pub fn alert_close_request(s: &mut TaskHub) -> CloseResponse {
     match fg.style {
         AlertStyle::ModalBlocking | AlertStyle::FullscreenBreak { .. } => CloseResponse::Defer,
         _ => {
+            // Resolve now, but Defer: the fx path (next poll) closes via the
+            // stored handle. Returning Close here would destroy the window
+            // while state believes it open — wedging any queued alert.
             resolve_active(s, fg.occ, ResolveAction::Outcome(Outcome::Dismissed), now_unix(), local_offset());
-            CloseResponse::Close
+            CloseResponse::Defer
         }
     }
 }
@@ -243,6 +246,23 @@ pub fn apply_fx(s: &mut TaskHub, tx: &mut Tx) {
     }
 }
 
+/// Save when dirty; on failure keep the dirty flag (next poll retries) and log.
+pub fn persist(s: &mut TaskHub) -> bool {
+    if !s.dirty {
+        return true;
+    }
+    match s.store.save(&s.store_path) {
+        Ok(()) => {
+            s.dirty = false;
+            true
+        }
+        Err(e) => {
+            eprintln!("taskhub: saving {} failed: {e}", s.store_path.display());
+            false
+        }
+    }
+}
+
 /// Shared `AppSpec::poll`/`SharedWindowSpec::poll`: tick the engine, apply
 /// effects, re-arm the scheduler thread, persist when dirty.
 fn tray_menu(paused: bool, next_label: &str) -> Vec<rune::TrayItem> {
@@ -278,10 +298,7 @@ pub fn poll_app(s: &mut TaskHub, _t: f64, tx: &mut Tx) -> bool {
         tray_refresh(s);
     }
     s.sched.arm(deadlines(s));
-    if s.dirty {
-        let _ = s.store.save(&s.store_path);
-        s.dirty = false;
-    }
+    persist(s);
     let break_visible = matches!(s.foreground.as_ref().map(|f| f.style), Some(AlertStyle::FullscreenBreak { .. }));
     changed || break_visible
 }
@@ -290,7 +307,6 @@ pub fn poll_app(s: &mut TaskHub, _t: f64, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
     use crate::alert::tick;
-    use crate::model::*;
     use crate::state::TaskHub;
     use crate::store::Store;
     use rune::{Env, Runtime};
@@ -348,13 +364,16 @@ mod tests {
     }
 
     #[test]
-    fn close_request_defers_blocking_and_closes_closable() {
+    fn close_request_defers_all_styles_and_resolves_closable() {
         let mut s = hub_with(AlertStyle::ModalBlocking);
         assert!(matches!(alert_close_request(&mut s), CloseResponse::Defer));
         assert!(s.foreground.is_some());
+        // Closable: resolve now, but Defer — apply_fx closes via the handle on
+        // the next poll, so a queued alert's window is never wedged.
         let mut s = hub_with(AlertStyle::ModalClosable);
-        assert!(matches!(alert_close_request(&mut s), CloseResponse::Close));
+        assert!(matches!(alert_close_request(&mut s), CloseResponse::Defer));
         assert!(s.foreground.is_none());
+        assert!(s.fx.close_alert, "close goes through the fx path");
     }
 
     #[test]
@@ -378,6 +397,22 @@ mod tests {
         assert!(rt.find("break-countdown").is_some());
         tap(&mut rt, "alert-done");
         assert!(rt.state.foreground.is_none());
+    }
+
+    #[test]
+    fn persist_keeps_dirty_on_failure() {
+        // store_path pointing at an existing directory: save must fail.
+        let dir = std::env::temp_dir().join(format!("taskhub-persist-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = TaskHub::new(Store::default_with_presets(1_700_000_000), dir.clone());
+        s.dirty = true;
+        assert!(!persist(&mut s), "save to a directory path fails");
+        assert!(s.dirty, "dirty stays set for retry");
+        let file = dir.join("store.json");
+        let mut s2 = TaskHub::new(Store::default_with_presets(1_700_000_000), file);
+        s2.dirty = true;
+        assert!(persist(&mut s2));
+        assert!(!s2.dirty);
     }
 
     #[test]

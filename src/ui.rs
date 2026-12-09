@@ -129,13 +129,17 @@ fn rules_tab(s: &TaskHub, t: Theme, now: i64, off: time::UtcOffset) -> El {
         let toggle = switch_el(&format!("enable-{id}"), "Enabled", r.enabled, t, move |s: &mut TaskHub| {
             let now = now_unix();
             let off = local_offset();
-            let mut became_enabled = false;
             if let Some(rule) = s.rule_mut(id) {
                 rule.enabled = !rule.enabled;
-                became_enabled = rule.enabled;
                 if rule.enabled {
+                    rule.done = false;
                     match rule.trigger {
                         Trigger::At(t) if t <= now => rule.next_fire_at = Some(now),
+                        Trigger::AfterSecs { secs, .. } => {
+                            // Rebase: re-enabling a completed After rule restarts its delay.
+                            rule.trigger = Trigger::AfterSecs { secs, created: now };
+                            rule.next_fire_at = Some(now + i64::from(secs));
+                        }
                         Trigger::Every { .. } => {
                             if let Trigger::Every { anchor, .. } = &mut rule.trigger {
                                 *anchor = now;
@@ -148,7 +152,6 @@ fn rules_tab(s: &TaskHub, t: Theme, now: i64, off: time::UtcOffset) -> El {
                     rule.next_fire_at = None;
                 }
             }
-            let _ = became_enabled;
             s.mark_dirty();
             tick(s, now, off);
         });
@@ -353,5 +356,38 @@ mod tests {
         assert_eq!(r.kind, Kind::Ritual);
         assert_eq!(r.style, AlertStyle::FullscreenBreak { break_secs: 20 });
         assert!(matches!(r.trigger, Trigger::Every { minutes: 20, .. }));
+    }
+
+    #[test]
+    fn reenable_completed_after_rule_rebases() {
+        let now = now_unix();
+        let mut store = Store::default_with_presets(now);
+        store.rules = vec![AlertRule {
+            id: 5,
+            title: "After task".into(),
+            body: String::new(),
+            kind: Kind::Task,
+            trigger: Trigger::AfterSecs { secs: 600, created: now - 10_000 },
+            style: AlertStyle::ModalClosable,
+            actions: vec![ActionKind::Done],
+            snooze_mins: 10,
+            escalate_after_min: None,
+            break_text: String::new(),
+            enabled: false,
+            done: true,
+            created_at: now - 10_000,
+            next_fire_at: None,
+        }];
+        store.next_id = 6;
+        let state = TaskHub::new(store, PathBuf::from("unused.json"));
+        let env = Env { system_dark: true, scale: 2.0 };
+        let mut rt = Runtime::new(state, view, (760.0, 540.0), env);
+        rt.frame(0.0);
+        tap(&mut rt, "enable-5");
+        let r = &rt.state.store.rules[0];
+        assert!(r.enabled);
+        assert!(!r.done, "re-enable clears done");
+        let next = r.next_fire_at.expect("rebased next fire");
+        assert!(next >= now + 600 && next <= now_unix() + 600, "next={next} now={now}");
     }
 }
