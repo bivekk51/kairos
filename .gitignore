@@ -1,2 +1,5 @@
 /target
 .superpowers/
+
+# Superpowers scaffolding (local only)
+docs/superpowers/
