@@ -222,7 +222,7 @@ fn show_toast(s: &mut TaskHub, ts: ToastState) {
     }
 }
 
-fn post_notification(occ: u64, title: &str, body: &str) {
+pub(crate) fn post_notification(occ: u64, title: &str, body: &str) {
     let n = rune_notify::Notification::new(format!("occ-{occ}"), title.to_string())
         .body(body.to_string())
         .action("done", "Done")

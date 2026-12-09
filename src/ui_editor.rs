@@ -6,9 +6,8 @@ use crate::alert::tick;
 use crate::model::*;
 use crate::state::TaskHub;
 use rune::{El, ScrollSpec, TextEdit, TextStyle, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
 
-pub const STYLE_LABELS: [&str; 5] = ["OS", "Popup", "Modal", "Block", "Break"];
 pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +247,7 @@ pub fn save_draft(s: &mut TaskHub) -> bool {
                 s.store.rules.push(rule);
             }
             s.draft = None;
+            s.last_saved = Some(now);
             s.mark_dirty();
             tick(s, now, off);
             true
@@ -301,102 +301,296 @@ fn pick_trigger(s: &mut TaskHub, i: usize) {
     }
 }
 
-fn text_field<F>(
-    key: &str,
-    label: &str,
-    placeholder: &str,
-    initial: &TextEdit,
-    on_edit: F,
-    suffix: Option<&str>,
-    k: &Kit,
-) -> El
-where
-    F: Fn(&mut TaskHub) -> &mut TextEdit + 'static,
-{
-    let input = TextInput::new(initial)
-        .placeholder(placeholder.to_string())
-        .on_edit(on_edit)
-        .build(k)
-        .key(key.to_string());
-    let mut f = Field::new().label(label.to_string()).control(input);
-    if let Some(suf) = suffix {
-        f = f.suffix(suf.to_string());
+fn toggle_done(s: &mut TaskHub) {
+    if let Some(d) = &mut s.draft {
+        if d.style_idx != 0 {
+            d.act_done = !d.act_done;
+        }
     }
-    f.build(k)
 }
 
-fn labeled_control(label: &str, control: El, k: &Kit) -> El {
-    col().gap(6.0)
-        .child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(control)
+fn toggle_dismiss(s: &mut TaskHub) {
+    if let Some(d) = &mut s.draft {
+        if d.style_idx != 0 && d.style_idx != 3 {
+            d.act_dismiss = !d.act_dismiss;
+        }
+    }
 }
 
-pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
-    let d = s.draft.as_ref().expect("editor_view with draft");
-    let kind_name = match d.kind {
+pub const SURFACE_NAMES: [&str; 5] = ["OS notification", "Popup", "Modal", "Blocking", "Full-screen break"];
+const SURFACE_DESCS: [&str; 5] = [
+    "System banner at the corner of your screen",
+    "Small card that fades away on its own",
+    "Asks you to respond, easy to dismiss",
+    "Blocks the screen until you finish",
+    "Full-screen pause with a countdown",
+];
+
+fn draft_summary(d: &Draft) -> String {
+    let kind = match d.kind {
         Kind::Reminder => "Reminder",
         Kind::Task => "Task",
         Kind::Ritual => "Ritual",
     };
-    let mode_name = match d.mode {
-        TriggerMode::At => "Today",
-        TriggerMode::After => "After",
-        TriggerMode::Every => "Every",
-        TriggerMode::Daily => "Daily",
-        TriggerMode::Weekly => "Weekly",
+    let trig = match d.mode {
+        TriggerMode::At => format!("Today {}", d.time_hm.text.trim()),
+        TriggerMode::After => format!("In {} min", d.amount.text.trim()),
+        TriggerMode::Every => format!("Every {} min", d.amount.text.trim()),
+        TriggerMode::Daily => format!("Daily {}", d.time_hm.text.trim()),
+        TriggerMode::Weekly => format!("{} {}", WEEKDAYS[(d.weekday % 7) as usize], d.time_hm.text.trim()),
     };
+    format!("{kind} · {} · {trig}", SURFACE_NAMES[d.style_idx.min(4)])
+}
 
-    let mut body = col().key("editor").w_full().gap(14.0)
-        .child(row().w_full().justify_between().center_y()
-            .child(col().gap(1.0)
-                .child(text(if d.editing.is_some() { "Edit rule" } else { "New rule" })
-                    .font(TextStyle::new(16.0, 600.0)).color(k.c.text_base))
-                .child(text(format!("{kind_name} · {} · {mode_name}",
-                    STYLE_LABELS[d.style_idx.min(4)]))
-                    .font(k.ty.caption()).color(k.c.text_muted)))
-            .child(Button::new("×")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut TaskHub| s.draft = None)
-                .build(k)
-                .key("cancel-draft")));
+/// Fire the currently-selected surface with the draft's content (occ 0 =
+/// preview: never touches rules, timers, or history).
+fn preview_draft(s: &mut TaskHub) {
+    if s.foreground.is_some() {
+        return;
+    }
+    let Some(d) = &s.draft else { return };
+    let now = now_unix();
+    let style = d.style();
+    let title = {
+        let t = d.title.text.trim();
+        if t.is_empty() {
+            match d.kind {
+                Kind::Reminder => "Reminder preview",
+                Kind::Task => "Task preview",
+                Kind::Ritual => "Ritual preview",
+            }
+            .to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    if style == AlertStyle::OsNotification {
+        if s.notify_enabled {
+            crate::ui_surfaces::post_notification(0, &title, d.body.text.trim());
+        }
+        return;
+    }
+    let mut actions: Vec<ActionKind> = Vec::new();
+    if d.act_done {
+        actions.push(ActionKind::Done);
+    }
+    if d.act_snooze {
+        actions.push(ActionKind::Snooze);
+    }
+    if d.act_dismiss {
+        actions.push(ActionKind::Dismiss);
+    }
+    if style == AlertStyle::ModalBlocking {
+        actions.retain(|a| *a != ActionKind::Dismiss);
+        if !actions.contains(&ActionKind::Done) {
+            actions.insert(0, ActionKind::Done);
+        }
+        if !actions.contains(&ActionKind::Snooze) {
+            actions.push(ActionKind::Snooze);
+        }
+    }
+    if actions.is_empty() {
+        actions.push(ActionKind::Done);
+    }
+    let cap = i64::from(s.store.settings.hard_cap_min.max(1)) * 60;
+    s.foreground = Some(crate::alert::ActiveAlert {
+        occ: 0,
+        rule_id: d.editing.unwrap_or(0),
+        style,
+        scheduled_fire: now,
+        shown_at: now,
+        escalate_at: None,
+        hardcap_at: (style == AlertStyle::ModalBlocking).then_some(now + cap),
+        break_end: match style {
+            AlertStyle::FullscreenBreak { break_secs } => Some(now + i64::from(break_secs)),
+            _ => None,
+        },
+        escalated: false,
+        hardcap_used: false,
+        title,
+        body: d.body.text.clone(),
+        break_text: d.break_text.text.clone(),
+        actions,
+        snooze_mins: parse_u32(&d.snooze.text, 1, 1440).unwrap_or(s.store.settings.default_snooze_mins),
+    });
+    s.fx.open_alert = true;
+    s.alert_window_open = true;
+}
+
+fn surface_diagram(i: usize, k: &Kit) -> El {
+    let rect = |w: f32, h: f32, fill: rune::Color| {
+        el().w(w).h(h).radius(4.0).fill(fill).border(1.0, k.c.border_weak)
+    };
+    match i {
+        0 => el().w(44.0).h(32.0).center().child(
+            col().gap(3.0)
+                .child(rect(26.0, 12.0, k.c.layer_03))
+                .child(row().w(26.0).justify_end()
+                    .child(el().w(10.0).h(4.0).radius(2.0).fill(k.c.bg_accent))),
+        ),
+        1 => el().w(44.0).h(32.0).center().child(
+            el().w(24.0).h(15.0).radius(4.0).fill(k.c.bg_accent)),
+        2 => el().w(44.0).h(32.0).center().child(
+            el().w(38.0).h(26.0).radius(4.0).fill(k.c.scrim).center()
+                .child(rect(20.0, 14.0, k.c.layer_03))),
+        3 => el().w(44.0).h(32.0).center().child(
+            el().w(38.0).h(26.0).radius(4.0).fill(k.c.scrim).center()
+                .child(rect(20.0, 14.0, k.c.layer_03))
+                .child(rune::icon(k.glyph.lock, 12.0).color(k.c.bg_accent).absolute(13.0, 6.0))),
+        _ => el().w(44.0).h(32.0).center().child(
+            el().w(38.0).h(26.0).radius(4.0).fill(k.c.bg_deep).border(1.0, k.c.bg_accent).center()
+                .child(el().w(12.0).h(12.0).radius(6.0).border(2.0, k.c.bg_accent))),
+    }
+}
+
+fn surface_card(i: usize, selected: bool, k: &Kit) -> El {
+    row().key(format!("surface-{i}"))
+        .h(56.0)
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(k.radius.lg)
+        .fill(if selected { k.c.layer_02 } else { rune::Color::TRANSPARENT })
+        .border(1.0, if selected { k.c.border_focus } else { k.c.border_weak })
+        .hover(k.c.hover)
+        .press_scale(0.99)
+        .focusable(true)
+        .role("radio")
+        .label(SURFACE_NAMES[i])
+        .checked(selected)
+        .on_press(move |s: &mut TaskHub| pick_style(s, i))
+        .child(el().w(44.0).h(32.0).shrink().center().child(surface_diagram(i, k)))
+        .child(col().gap(1.0).grow(1.0).min_w(0.0)
+            .child(text(SURFACE_NAMES[i]).font(TextStyle::new(13.0, 600.0)).color(k.c.text_base))
+            .child(text(SURFACE_DESCS[i]).font(k.ty.caption()).color(k.c.text_muted).truncate()))
+        .child(el().size(18.0, 18.0).radius(9.0)
+            .border(1.0, if selected { k.c.bg_accent } else { k.c.border_strong })
+            .center()
+            .child(el().size(8.0, 8.0).radius(4.0)
+                .fill(if selected { k.c.bg_accent } else { rune::Color::TRANSPARENT })))
+}
+
+fn field_label(text_: &str, k: &Kit) -> El {
+    text(text_.to_string())
+        .font(TextStyle::new(13.0, 500.0))
+        .color(k.c.text_muted)
+}
+
+fn form_row(key: &str, label: &str, control: El, k: &Kit) -> El {
+    row().key(key.to_string())
+        .h(44.0)
+        .px(12.0)
+        .gap(16.0)
+        .center_y()
+        .child(field_label(label, k).w(132.0).shrink())
+        .child(control.grow(1.0).min_w(0.0))
+}
+
+fn sentence_row(key: &str, parts: Vec<El>, _k: &Kit) -> El {
+    let mut r = row().key(key.to_string()).h(44.0).px(12.0).gap(8.0).center_y();
+    for p in parts {
+        r = r.child(p);
+    }
+    r
+}
+
+fn word(text_: &str, k: &Kit) -> El {
+    text(text_.to_string()).font(TextStyle::new(13.0, 500.0)).color(k.c.text_muted)
+}
+
+pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
+    let d = s.draft.as_ref().expect("editor_view with draft");
+    let is_os = d.style_idx == 0;
+    let is_blocking = d.style_idx == 3;
+    let is_break = d.style_idx == 4;
+
+    let header = row().w_full().gap(8.0).center_y()
+        .child(col().gap(1.0)
+            .child(text(if d.editing.is_some() { "Edit rule" } else { "New rule" })
+                .font(TextStyle::new(16.0, 600.0)).color(k.c.text_base))
+            .child(text(draft_summary(d)).font(k.ty.caption()).color(k.c.text_muted)))
+        .child(Button::new("×")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut TaskHub| s.draft = None)
+            .build(k)
+            .key("cancel-draft"));
+
+    let mut scroll = col().key("editor-scroll").w_full().grow(1.0).min_w(0.0).min_h(0.0).gap(24.0)
+        .scroll(ScrollSpec::default());
 
     if let Some(e) = &d.error {
-        body = body.child(row().key("draft-error").w_full().px(12.0).py(9.0).radius(k.radius.md)
+        scroll = scroll.child(row().key("draft-error").w_full().px(12.0).py(9.0).radius(k.radius.md)
             .fill(k.c.danger.bg)
             .border(1.0, k.c.danger.border)
             .child(text(e.clone()).font(k.ty.small_medium).color(k.c.danger.fg)));
     }
 
     // CONTENT
-    body = body.child(crate::ui::section("sec-content", "CONTENT", vec![
-        text_field("field-title", "Title", "e.g. Drink water", &d.title,
-            |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").title, None, k),
-        text_field("field-body", "Note", "Optional note…", &d.body,
-            |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").body, None, k),
+    scroll = scroll.child(crate::ui::section("sec-content", "Content", vec![
+        form_row("row-title", "Title",
+            TextInput::new(&d.title)
+                .placeholder("e.g. Drink water".to_string())
+                .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").title)
+                .build(k)
+                .key("field-title"), k),
+        form_row("row-note", "Note",
+            TextInput::new(&d.body)
+                .placeholder("Optional note…".to_string())
+                .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").body)
+                .build(k)
+                .key("field-body"), k),
     ], k));
 
-    // KIND & SURFACE
+    // KIND & ALERT SURFACE (surface cards; break settings live right below)
     let kind_idx = match d.kind {
         Kind::Reminder => 0,
         Kind::Task => 1,
         Kind::Ritual => 2,
     };
-    body = body.child(crate::ui::section("sec-kind", "KIND & ALERT SURFACE", vec![
-        labeled_control("Kind",
-            SegmentedControl::new(&["Reminder", "Task", "Ritual"], Some(kind_idx))
+    let mut surface_rows: Vec<El> = vec![
+        col().key("kind-row").px(12.0).gap(6.0)
+            .child(field_label("Kind", k))
+            .child(SegmentedControl::new(&["Reminder", "Task", "Ritual"], Some(kind_idx))
                 .width(Some(260.0))
                 .on_pick(|s: &mut TaskHub, i, _tx| pick_kind(s, i))
                 .build(k)
-                .key("kinds"), k),
-        labeled_control("Alert surface",
-            SegmentedControl::new(&STYLE_LABELS, Some(d.style_idx.min(4)))
-                .width(Some(348.0))
-                .on_pick(|s: &mut TaskHub, i, _tx| pick_style(s, i))
-                .build(k)
-                .key("styles"), k),
-    ], k));
+                .key("kinds")),
+        col().key("surface-cards").px(12.0).gap(8.0)
+            .child(field_label("Alert surface", k))
+            .child(col().gap(8.0).children(
+                (0..5).map(|i| surface_card(i, d.style_idx == i, k)).collect::<Vec<_>>(),
+            ))
+            .child(row().w_full().justify_between().center_y()
+                .child(text("See exactly what you'll get.")
+                    .font(k.ty.caption()).color(k.c.text_muted))
+                .child(Button::new("Preview")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut TaskHub| preview_draft(s))
+                    .build(k)
+                    .key("preview-surface"))),
+    ];
+    if is_break {
+        surface_rows.push(form_row("row-break-len", "Break length",
+            row().gap(8.0).center_y()
+                .child(TextInput::new(&d.break_secs)
+                    .placeholder("20".to_string())
+                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_secs)
+                    .build(k)
+                    .w(90.0)
+                    .key("field-break-secs"))
+                .child(text("seconds").font(k.ty.caption()).color(k.c.text_muted)), k));
+        if d.kind == Kind::Ritual {
+            surface_rows.push(form_row("row-break-text", "Instruction",
+                TextInput::new(&d.break_text)
+                    .placeholder("Look away…".to_string())
+                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_text)
+                    .build(k)
+                    .key("field-break-text"), k));
+        }
+    }
+    scroll = scroll.child(crate::ui::section("sec-kind", "Kind & alert surface", surface_rows, k));
 
-    // WHEN
+    // WHEN — one inline sentence per mode.
     let mut when_rows: Vec<El> = Vec::new();
     if d.kind != Kind::Ritual {
         let trig_idx = match d.mode {
@@ -406,66 +600,77 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             TriggerMode::Weekly => 3,
             TriggerMode::Every => 0,
         };
-        when_rows.push(labeled_control("Trigger",
-            SegmentedControl::new(&["Today", "After", "Daily", "Weekly"], Some(trig_idx))
+        when_rows.push(col().key("trigger-row").px(12.0).gap(6.0)
+            .child(field_label("Trigger", k))
+            .child(SegmentedControl::new(&["Today", "After", "Daily", "Weekly"], Some(trig_idx))
                 .width(Some(280.0))
                 .on_pick(|s: &mut TaskHub, i, _tx| pick_trigger(s, i))
                 .build(k)
-                .key("triggers"), k));
+                .key("triggers")));
     }
-    let time_field = |k: &Kit, d: &Draft| {
-        text_field("field-time", "Time", "09:00", &d.time_hm,
-            |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").time_hm, None, k)
+    let time_input = |k: &Kit, d: &Draft, w: f32| {
+        TextInput::new(&d.time_hm)
+            .placeholder("09:00".to_string())
+            .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").time_hm)
+            .build(k)
+            .w(w)
+            .key("field-time")
+    };
+    let amount_input = |k: &Kit, d: &Draft, w: f32| {
+        TextInput::new(&d.amount)
+            .placeholder("20".to_string())
+            .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").amount)
+            .build(k)
+            .w(w)
+            .key("field-amount")
     };
     match d.mode {
-        TriggerMode::At => when_rows.push(
-            text_field("field-time", "Today at", "09:00", &d.time_hm,
-                |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").time_hm, None, k)),
-        TriggerMode::After => when_rows.push(
-            text_field("field-amount", "In", "30", &d.amount,
-                |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").amount, Some("minutes"), k)),
-        TriggerMode::Every => when_rows.push(
-            text_field("field-amount", "Every", "20", &d.amount,
-                |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").amount, Some("minutes"), k)),
-        TriggerMode::Daily => when_rows.push(
-            text_field("field-time", "Daily at", "09:00", &d.time_hm,
-                |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").time_hm, None, k)),
+        TriggerMode::At => when_rows.push(sentence_row("when-at", vec![
+            word("Today at", k), time_input(k, d, 110.0),
+        ], k)),
+        TriggerMode::After => when_rows.push(sentence_row("when-after", vec![
+            word("In", k), amount_input(k, d, 80.0),
+            text("minutes").font(k.ty.caption()).color(k.c.text_muted),
+        ], k)),
+        TriggerMode::Every => when_rows.push(sentence_row("when-every", vec![
+            word("Every", k), amount_input(k, d, 80.0),
+            text("minutes").font(k.ty.caption()).color(k.c.text_muted),
+        ], k)),
+        TriggerMode::Daily => when_rows.push(sentence_row("when-daily", vec![
+            word("Daily at", k), time_input(k, d, 110.0),
+        ], k)),
         TriggerMode::Weekly => {
             let wd = (d.weekday % 7) as usize;
             let chip = |key: &str, glyph: &str, prev: bool, k: &Kit| {
-                row().key(key.to_string())
-                    .child(el().size(28.0, 28.0).radius(k.radius.md).fill(k.c.layer_02)
-                        .border(1.0, k.c.border_weak).center()
-                        .role("button").label(glyph.to_string()).focusable(true)
-                        .hover(k.c.hover).press_scale(0.95)
-                        .on_press(move |s: &mut TaskHub| {
-                            if let Some(d) = &mut s.draft {
-                                d.weekday = if prev { (d.weekday + 6) % 7 } else { (d.weekday + 1) % 7 };
-                            }
-                        })
-                        .child(text(glyph.to_string()).font(k.ty.ui_medium).color(k.c.text_base)))
+                el().key(key.to_string()).size(28.0, 28.0).radius(k.radius.md)
+                    .fill(k.c.layer_02).border(1.0, k.c.border_weak).center()
+                    .role("button").label(glyph.to_string()).focusable(true)
+                    .hover(k.c.hover).press_scale(0.95)
+                    .on_press(move |s: &mut TaskHub| {
+                        if let Some(d) = &mut s.draft {
+                            d.weekday = if prev { (d.weekday + 6) % 7 } else { (d.weekday + 1) % 7 };
+                        }
+                    })
+                    .child(text(glyph.to_string()).font(k.ty.ui_medium).color(k.c.text_base))
             };
-            when_rows.push(col().gap(6.0)
-                .child(text("Weekly on").font(k.ty.small_medium).color(k.c.text_muted))
-                .child(row().key("weekday-row").gap(8.0).center_y()
-                    .child(chip("weekday-prev", "‹", true, k))
-                    .child(text(WEEKDAYS[wd]).key("weekday-label").w(44.0).center()
-                        .font(k.ty.ui).color(k.c.text_base))
-                    .child(chip("weekday-next", "›", false, k)))
-                .child(time_field(k, d)));
+            when_rows.push(sentence_row("when-weekly", vec![
+                word("Weekly on", k),
+                chip("weekday-prev", "‹", true, k),
+                text(WEEKDAYS[wd]).key("weekday-label").w(48.0).center()
+                    .font(k.ty.ui).color(k.c.text_base),
+                chip("weekday-next", "›", false, k),
+                word("at", k),
+                time_input(k, d, 110.0),
+            ], k));
         }
     }
-    body = body.child(crate::ui::section("sec-when", "WHEN", when_rows, k));
+    scroll = scroll.child(crate::ui::section("sec-when", "When", when_rows, k));
 
     // ALERT ACTIONS
-    let is_os = d.style_idx == 0;
-    let is_blocking = d.style_idx == 3;
     let mut alert_rows: Vec<El> = Vec::new();
     alert_rows.push(crate::ui::setting_row("act-done-row", "Done",
-        Some("Mark complete / finish the cycle"),
-        crate::ui::switch_el("act-done", d.act_done && !is_os, k, |s: &mut TaskHub| {
-            if let Some(d) = &mut s.draft { if d.style_idx != 0 { d.act_done = !d.act_done; } }
-        }), k));
+        Some("Mark it complete"),
+        crate::ui::visual_switch("act-done", d.act_done && !is_os, k), k, Some(toggle_done)));
     let snooze_ctrl = row().key("snooze-ctrl").gap(8.0).center_y()
         .child(TextInput::new(&d.snooze)
             .placeholder("10".to_string())
@@ -478,38 +683,37 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             if let Some(d) = &mut s.draft { if d.style_idx != 0 { d.act_snooze = !d.act_snooze; } }
         }));
     alert_rows.push(crate::ui::setting_row("act-snooze-row", "Snooze",
-        Some("Refire after this many minutes"), snooze_ctrl, k));
+        Some("Remind me again later"), snooze_ctrl, k, None));
     if !is_blocking {
         alert_rows.push(crate::ui::setting_row("act-dismiss-row", "Dismiss",
-            Some("Skip this occurrence"),
-            crate::ui::switch_el("act-dismiss", d.act_dismiss && !is_os, k, |s: &mut TaskHub| {
-                if let Some(d) = &mut s.draft { if d.style_idx != 0 && d.style_idx != 3 { d.act_dismiss = !d.act_dismiss; } }
-            }), k));
+            Some("Skip this one time"),
+            crate::ui::visual_switch("act-dismiss", d.act_dismiss && !is_os, k), k, Some(toggle_dismiss)));
+    }
+    if is_break && !d.act_dismiss {
+        alert_rows.push(row().key("strict-note").h(36.0).px(12.0).center_y()
+            .child(text("Strict break — this break can't be skipped.")
+                .font(TextStyle::new(13.0, 500.0)).color(k.c.warning.fg)));
     }
     if matches!(d.style_idx, 0 | 1 | 2) {
-        alert_rows.push(text_field("field-escalate", "Escalate to blocking after", "Blank = never", &d.escalate,
-            |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").escalate, Some("minutes"), k));
+        alert_rows.push(crate::ui::setting_row("escalate-row", "Escalate to blocking",
+            Some("If ignored — popup, modal and OS alerts only"),
+            row().gap(8.0).center_y()
+                .child(TextInput::new(&d.escalate)
+                    .placeholder("Blank = never".to_string())
+                    .on_edit(|s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").escalate)
+                    .build(k)
+                    .w(110.0)
+                    .key("field-escalate"))
+                .child(text("minutes").font(k.ty.caption()).color(k.c.text_muted)), k, None));
     }
     if is_os {
         alert_rows.push(row().key("os-note").h(36.0).px(12.0).center_y()
-            .child(text("OS notifications can't report Done/Snooze — the occurrence resolves after the grace window, or escalates above.")
+            .child(text("OS notifications can't report Done or Snooze — manage the rule from the list.")
                 .font(k.ty.caption()).color(k.c.text_muted)));
     }
-    body = body.child(crate::ui::section("sec-alert", "ALERT ACTIONS", alert_rows, k));
+    scroll = scroll.child(crate::ui::section("sec-alert", "Alert actions", alert_rows, k));
 
-    // BREAK (full-screen style)
-    if d.style_idx == 4 {
-        let mut rows: Vec<El> = Vec::new();
-        if d.kind == Kind::Ritual {
-            rows.push(text_field("field-break-text", "Instruction", "Look away…", &d.break_text,
-                |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_text, None, k));
-        }
-        rows.push(text_field("field-break-secs", "Break length", "20", &d.break_secs,
-            |s: &mut TaskHub| &mut s.draft.as_mut().expect("draft").break_secs, Some("seconds"), k));
-        body = body.child(crate::ui::section("sec-break", "BREAK", rows, k));
-    }
-
-    // Footer
+    // Sticky footer: Delete | Discard | Save always visible.
     let mut buttons = row().key("editor-buttons").w_full().gap(8.0).center_y();
     if d.editing.is_some() {
         buttons = buttons.child(Button::new("Delete")
@@ -519,7 +723,7 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
             .key("delete-rule"));
     }
     buttons = buttons.child(el().grow(1.0));
-    buttons = buttons.child(Button::new("Cancel")
+    buttons = buttons.child(Button::new("Discard")
         .variant(ButtonVariant::Ghost)
         .on_press(|s: &mut TaskHub| s.draft = None)
         .build(k)
@@ -532,7 +736,12 @@ pub fn editor_view(s: &TaskHub, k: &Kit) -> El {
         })
         .build(k)
         .key("save-rule"));
-    body = body.child(buttons);
+    let footer = col().key("editor-footer").w_full()
+        .child(el().w_full().h(1.0).fill(k.c.border_weak))
+        .child(row().px(12.0).py(10.0).child(buttons));
 
-    body.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0)
+    col().key("editor").w_full().grow(1.0).min_w(0.0).min_h(0.0).max_w(600.0).gap(12.0)
+        .child(header)
+        .child(scroll)
+        .child(footer)
 }

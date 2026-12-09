@@ -56,6 +56,8 @@ pub struct TaskHub {
     pub tab: Tab,
     /// Editor draft (not persisted).
     pub draft: Option<Draft>,
+    /// Unix time of last successful save (for the transient "Saved" hint).
+    pub last_saved: Option<i64>,
 }
 
 impl TaskHub {
@@ -82,6 +84,7 @@ impl TaskHub {
             tray_slot: None,
             tab: Tab::default(),
             draft: None,
+            last_saved: None,
         }
     }
 

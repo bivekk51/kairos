@@ -289,6 +289,9 @@ fn dispatch(s: &mut TaskHub, rule_id: u64, scheduled_fire: i64, flags: FireFlags
 }
 
 fn push_snooze(s: &mut TaskHub, occ: u64, rule_id: u64, escalated: bool, hardcap_used: bool, snooze_mins: u32, now: i64) {
+    if occ == 0 {
+        return; // surface preview: never touches rules, timers, or history
+    }
     let at = now + i64::from(snooze_mins.max(1)) * 60;
     s.snooze_timers.retain(|t| t.rule_id != rule_id);
     s.snooze_timers.push(SnoozeTimer { at, occ, rule_id, escalated, hardcap_used });
@@ -304,6 +307,13 @@ pub fn resolve_active(s: &mut TaskHub, occ: u64, action: ResolveAction, now: i64
         Some(f) if f.occ == occ => f.clone(),
         _ => return false,
     };
+    if occ == 0 {
+        // Preview occurrence: dismissing it never touches rules/history.
+        s.foreground = None;
+        promote_next(s, now);
+        sync_alert_window(s);
+        return true;
+    }
     match action {
         ResolveAction::Snooze => {
             if !fg.actions.contains(&ActionKind::Snooze) {
